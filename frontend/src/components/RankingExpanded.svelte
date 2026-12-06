@@ -2,6 +2,7 @@
   import { createEventDispatcher } from 'svelte';
   import { options } from '../stores/options';
   import { moveIndex, nudgeTarget } from '../lib/rankPlacement';
+  import { displayTitle } from '../lib/titles';
 
   /**
    * The expanded ranking - the whole list at once: Randomize's Watched list
@@ -32,11 +33,7 @@
   }
 
   function title(item: any): string {
-    if (item.customName) return item.customName;
-    const lang = $options.titleLanguage;
-    if (lang === 'ROMAJI') return item.title?.romaji || item.title?.english || item.title?.native || '';
-    if (lang === 'NATIVE') return item.title?.native || item.title?.english || item.title?.romaji || '';
-    return item.title?.english || item.title?.romaji || item.title?.native || '';
+    return displayTitle(item, $options.titleLanguage);
   }
 
   $: placingIdx = placingId == null ? -1 : list.findIndex((it) => it.id === placingId);

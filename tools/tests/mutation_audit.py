@@ -2541,15 +2541,25 @@ MUTATIONS: list[Mutation] = [
         name="My List saves every edit at once again",
         path="frontend/src/pages/Home.svelte",
         # Each save is the whole season, so an edit-per-PUT sends a burst for a
-        # held arrow key or a quick double drag. Sending at once (still one at a
-        # time) is exactly the old behaviour.
-        find="    _listSaveTimer = setTimeout(flushListSave, LIST_SAVE_DEBOUNCE_MS);",
-        replace="    flushListSave(); /* mutation: no debounce */",
+        # held arrow key or a quick double drag. The queue's own rules are unit
+        # tests (frontend/tests/saveQueue.test.ts); this pins Home using it.
+        find="    listSaves.queue({ season, year, list: watchList });",
+        replace="    void saveList({ season, year, list: watchList }); /* mutation: no queue */",
         flows=("popup leaves my list usable",),
         test=T_UI,
         expect="two quick reorders sent exactly 1 PUT",
         guards="production allows 120 requests/min per IP, shared by the group on "
                "one connection; a held arrow key outruns it",
+    ),
+    Mutation(
+        name="My List's Try again does nothing",
+        path="frontend/src/pages/Home.svelte",
+        find="      <button class=\"btn btn-sm\" on:click={queueListSave}>Try again</button>",
+        replace="      <button class=\"btn btn-sm\" on:click={() => {}}>Try again</button>",
+        flows=("list load failure visible",),
+        test=T_UI,
+        expect="Try again did not clear the save error",
+        guards="after a failed save the only way to keep the change is another edit",
     ),
     Mutation(
         name="the pop-up's Add drops the typed name",
@@ -2865,11 +2875,13 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="a card button no longer waits for My List's pending save",
         path="frontend/src/pages/Home.svelte",
-        find="    if (_listSaveTimer) {\n      clearTimeout(_listSaveTimer);\n      await flushListSave();\n    }\n",
-        replace="",
+        find="  const settleListSave = () => listSaves.flush();",
+        replace="  const settleListSave = async () => {}; /* mutation: card buttons do not wait */",
         flows=("popup long list",),
         test=T_UI,
-        expect="the arrow's move was lost when a card's watched-trailer button wrote at the same time",
+        # A queued save carries the list as it was when queued, so the late
+        # PUT keeps the arrow's move and deletes the card's show.
+        expect="the card's watched-trailer show was lost",
         guards="a My List edit made just before a card's button is overwritten - or the "
                "card's show is deleted by the late save",
     ),
@@ -3999,6 +4011,20 @@ MUTATIONS: list[Mutation] = [
         test=T_UI,
         expect="the expanded ranking forgot the Posters view on reload",
         guards="the group's chosen view resets to List on every visit",
+    ),
+    Mutation(
+        name="Randomize saves every rank move at once",
+        path=RANDOMIZE,
+        # The queue's own rules are unit tests (frontend/tests/saveQueue.test.ts);
+        # this pins Randomize using it.
+        find="    if ($authToken) rankSaves.queue({ season, year, ids: idOrder });",
+        replace="    if ($authToken) void sendRankSave({ season, year, ids: idOrder }); /* mutation: no queue */",
+        flows=("expanded ranking",),
+        test=T_UI,
+        expect="rank saves, not 1",
+        guards="production allows 120 requests/min per IP, shared by the group on "
+               "one connection; a held arrow key outruns it, and two saves in flight "
+               "can land in either order",
     ),
     Mutation(
         name="double-clicking a wheel slice opens the mirrored slice",

@@ -21,6 +21,30 @@ store + `/api/options` when authenticated, `localStorage` for guests. Theme
 (`LIGHT`/`NIGHT`/`SYSTEM`/`HIGH_CONTRAST`), title language, autoplay,
 hide-from-Compare. (Not the nickname picker - that is Randomize's own panel.)
 
+### Shared by Home and Randomize
+
+Home's My List and Randomize's Watched rail are the same job on two lists, so
+placing a show must look and save the same on both. Reach for these before
+writing a page-local copy (unit tests in `frontend/tests`, `npm run test:unit`):
+
+- `lib/rankPlacement.ts` - every reorder: `moveIndex`, `nudgeTarget`, `insertAt`.
+- `lib/saveQueue.ts` - `createSaveQueue`: debounced 400 ms, one in flight,
+  the latest waiting save wins, each value carrying its own season. A held
+  arrow repeats ~30/s against production's 120/min per-IP limit, which the
+  group shares on one connection, and two saves in flight could land in
+  either order. Home's `listSaves` (PUT) and Randomize's `rankSaves` (PATCH).
+- `lib/titles.ts` - `titleIn` / `displayTitle`: a show's name in the viewer's
+  title language, with the one fallback order. Compare and the grid use it too.
+- `lib/nicknames.ts` + `NicknameList.svelte` - other users' nicknames in the
+  show pane and the pop-up: only the users chosen under "Nicknames from", never
+  yourself, and not even requested when that leaves nobody.
+- `PlacingArrows.svelte` - the up/down arrows on the row being placed.
+- `RankingExpanded.svelte` - the expanded ranking (see each page below).
+
+The two sidebars still keep their own placing glue (the repeated-press
+guard, the scroll anchoring): My List adds click-to-add, the open row and
+its scroll restore, so the shared part is what `rankPlacement` already holds.
+
 ### Home: season toolbar and grid
 
 **Home's width.** Logged in, from `sm` up, the grid is centred with a margin
@@ -111,11 +135,12 @@ next one is already at the top.
   owner's call). A row click that would place or add waits out the
   double-click time (`DOUBLE_CLICK_MS`), so a double-click opens the other show
   without first moving the placed one. Flow 59.
-- **My List edits save through `queueListSave`**: debounced 400 ms, one at a
-  time, and a pending edit is flushed to its own season on a season change. A
-  held arrow sends one PUT, not one per press. **The grid's card buttons wait
+- **My List edits save through `queueListSave`** (the shared save queue, see
+  *Shared by Home and Randomize*). Each save carries its season, so a pending
+  edit still goes to the season it was made in after a season change. A held
+  arrow sends one PUT, not one per press. **The grid's card buttons wait
   for it** (`beforeListWrite` -> `settleListSave`): they PATCH and then re-read
-  the list, which overwrote a move still waiting to save. `mergeSidebarUpdate`
+  the list, which would overwrite a move still waiting to save. `mergeSidebarUpdate`
   never keeps an id the update already carries: a show sent twice is a PUT the
   server refuses.
 - Rows with a custom name are tinted `secondary`, not `primary`: purple is
@@ -313,15 +338,13 @@ next one is already at the top.
   broken. Opening it pauses the episode; Collapse resumes only what it paused.
   Rows are pointer-only (no keyboard reorder outside placing) and a touch drag
   scrolls instead - both known, PC-mouse is the use.
-- **Every reorder goes through `lib/rankPlacement.ts`** (`moveIndex`,
-  `nudgeTarget`; unit-tested, `npm run test:unit`) and is saved by
-  `applyRankOrder` -> `queueRankSave`: **debounced 400 ms and sent one at a
-  time**, carrying the season it was made in. Each arrow press used to PATCH at
-  once - a held arrow outruns production's 120/min per-IP limit, shared by the
-  group on one connection - and two saves could land in either order. A failed
-  save re-reads the season and rebuilds the rail from it (`watchedRank = []`;
-  re-reading alone kept the unsaved order, since the rebuild keys on the SET
-  of ids).
+- **Every reorder goes through `lib/rankPlacement.ts`** and is saved by
+  `applyRankOrder` -> `rankSaves`, the shared save queue (see *Shared by Home
+  and Randomize*), carrying the season it was made in. A failed save drops
+  any order queued on top of it, re-reads the season and rebuilds the rail
+  from it (`watchedRank = []`; re-reading alone would keep the unsaved order,
+  since the rebuild keys on the SET of ids). Flow 48 step 4 pins one PATCH
+  for two quick arrow presses.
 - **Keys and exits.** `handleModalKey` is a window listener while the pane,
   the upload modal or the expanded ranking is open. **Enter on a focused
   control is that control's own** (a list row, the X, Hide): the lists stay

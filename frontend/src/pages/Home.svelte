@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Extracted original App.svelte content
 import SeasonSelect from '../components/SeasonSelect.svelte';
 import AnimeGrid from '../components/AnimeGridTranslate.svelte';
 import WatchListSidebar from '../components/WatchListSidebar.svelte';
@@ -14,6 +13,7 @@ import { onMount, tick } from 'svelte';
 import type { Season } from '../stores/season';
 import { nextSeasonInfo } from '../stores/season';
 import { apiFetch, apiJson, QUICK, SEASON } from '../lib/remote';
+import { createSaveQueue } from '../lib/saveQueue';
 import { options } from '../stores/options';
 
 
@@ -42,12 +42,8 @@ import { options } from '../stores/options';
   let nextSeasonLabel: string = '';
 
   async function updateCountdown() {
-    // AniList recently started to enforce stricter CORS checks which breaks
-    // the direct client-side call we used previously.  Instead of attempting
-    // the remote fetch (and spamming the console with 400 errors when it
-    // fails) we now derive the countdown purely from the browser’s local
-    // date.  This is *good enough* for the motivational banner shown on the
-    // home page and avoids an otherwise unnecessary network round-trip.
+    // From the browser's date, not AniList: seasons start on fixed months, so
+    // the banner needs no request (and the browser must never call AniList).
 
     const today = new Date();
     const curSeason = ((): Season => {
@@ -645,17 +641,9 @@ let autoRename = false;
    */
   let listError: 'load' | 'save' | null = null;
 
-  /**
-   * PUT a season's whole list - this season's unless `target` names another
-   * (a save still waiting when the season changed belongs to the old one).
-   */
-  async function saveList(target?: { season: Season; year: number; list: any[] }) {
+  /** PUT a season's whole list - the season the edit was made in. */
+  async function saveList(t: { season: Season; year: number; list: any[] }) {
     if (!$authToken) return;
-    if (!target && !listLanded) {
-      console.warn("[Home] saveList skipped - this season's list has not loaded yet");
-      return;
-    }
-    const t = target ?? { season, year, list: watchList };
     const payload = t.list.map(({ mediaId, customName, watchedAt }) => ({ mediaId, customName, watchedAt }));
 
     try {
@@ -685,36 +673,18 @@ let autoRename = false;
   }
 
 
-  /**
-   * Save My List soon, once. The PUT is the whole season, so saving on every
-   * edit would turn a held arrow key or a quick double drag into a burst of
-   * them, against the per-IP `generalLimiter` the whole group shares.
-   * Debounced 400 ms and never two in flight: whatever is in `watchList` when
-   * the timer fires is what goes, so the latest order always wins.
-   */
-  const LIST_SAVE_DEBOUNCE_MS = 400;
-  let _listSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  let _listSaving = false;
-  let _listSavePending = false;
+  /** Debounced, one at a time, latest wins (`lib/saveQueue.ts`). */
+  const listSaves = createSaveQueue(saveList);
 
+  /** Save My List as it is now, to this season. */
   function queueListSave(): void {
-    if (_listSaveTimer) clearTimeout(_listSaveTimer);
-    _listSaveTimer = setTimeout(flushListSave, LIST_SAVE_DEBOUNCE_MS);
-  }
-
-  async function flushListSave(): Promise<void> {
-    _listSaveTimer = null;
-    if (_listSaving) { _listSavePending = true; return; }
-    _listSaving = true;
-    try {
-      await saveList();
-    } finally {
-      _listSaving = false;
-      if (_listSavePending) {
-        _listSavePending = false;
-        flushListSave();
-      }
+    if (!$authToken) return;
+    // An unloaded list looks empty, and the PUT replaces the season.
+    if (!listLanded) {
+      console.warn("[Home] My List not saved - this season's list has not loaded yet");
+      return;
     }
+    listSaves.queue({ season, year, list: watchList });
   }
 
   /**
@@ -723,13 +693,7 @@ let autoRename = false;
    * the list, and a save still waiting out its debounce would either be
    * overwritten by that re-read or, built from the old list, delete their show.
    */
-  async function settleListSave(): Promise<void> {
-    if (_listSaveTimer) {
-      clearTimeout(_listSaveTimer);
-      await flushListSave();
-    }
-    while (_listSaving) await new Promise((r) => setTimeout(r, 50));
-  }
+  const settleListSave = () => listSaves.flush();
 
   function prevSeasonYear(s: Season, y: number): { season: Season; year: number } {
     const order: Season[] = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
@@ -876,14 +840,9 @@ let autoRename = false;
   $: {
     const key = `${season}-${year}`;
     if (key !== lastSeasonYearKey) {
-      // An edit still waiting to save belongs to the season it was made in:
-      // send it there now, before the list below is reset for the new one.
-      if (_listSaveTimer && lastSeasonYearKey && listLanded) {
-        clearTimeout(_listSaveTimer);
-        _listSaveTimer = null;
-        const [oldSeason, oldYear] = lastSeasonYearKey.split('-');
-        saveList({ season: oldSeason as Season, year: Number(oldYear), list: watchList });
-      }
+      // An edit still waiting carries its own season: send it now rather
+      // than leave it behind on a page that has moved on.
+      void listSaves.flush();
       lastSeasonYearKey = key;
       // The open show is this season's; it must not stay open over the next.
       closePopup();
@@ -966,7 +925,7 @@ let autoRename = false;
   {:else if $authToken && listError === 'save'}
     <div class="alert alert-warning mt-2" data-list-save-error>
       <span>Your last change to My List wasn't saved.</span>
-      <button class="btn btn-sm" on:click={() => saveList()}>Try again</button>
+      <button class="btn btn-sm" on:click={queueListSave}>Try again</button>
     </div>
   {/if}
   {#if loadingMain}

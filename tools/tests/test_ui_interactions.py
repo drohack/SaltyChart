@@ -3531,7 +3531,7 @@ def test_list_load_failure_visible(page, backend: str, frontend: str, token: str
     dropped with nothing but a console warning - indistinguishable from an
     empty list. Reproduced 2026-10-13 with the GET answering 500.
     """
-    step(45, "step 1/4: seeding two shows, then failing every My List read")
+    step(45, "step 1/5: seeding two shows, then failing every My List read")
     ids = season_ids(backend, 2)
     seed_list(backend, token, ids)
     page.goto(frontend)
@@ -3545,7 +3545,7 @@ def test_list_load_failure_visible(page, backend: str, frontend: str, token: str
         page.goto(frontend)
         wait_for_grids(page)
 
-        step(45, "step 2/4: the page says the list did not load")
+        step(45, "step 2/5: the page says the list did not load")
         try:
             page.wait_for_selector("[data-list-load-error]", timeout=20_000)
         except Exception:
@@ -3554,13 +3554,13 @@ def test_list_load_failure_visible(page, backend: str, frontend: str, token: str
     finally:
         page.unroute(list_read)
 
-    step(45, "step 3/4: Retry loads it")
+    step(45, "step 3/5: Retry loads it")
     page.click("[data-list-load-error] button")
     page.wait_for_selector(f"[data-list-row='{ids[0]}']", timeout=15_000)
     assert page.locator("[data-list-load-error]").count() == 0, \
         "the list loaded after Retry but the error banner is still shown"
 
-    step(45, "step 4/4: a save that fails says so too")
+    step(45, "step 4/5: a save that fails says so too")
     def fail_put(route):
         if route.request.method == "PUT":
             route.fulfill(status=500, content_type="application/json",
@@ -3578,7 +3578,19 @@ def test_list_load_failure_visible(page, backend: str, frontend: str, token: str
                                  "rename is on screen but not on the server")
     finally:
         page.unroute(list_write)
-    step(45, "PASS - load and save failures are both shown, and Retry brings the list back")
+
+    step(45, "step 5/5: Try again saves it")
+    page.click("[data-list-save-error] button")
+    try:
+        page.wait_for_selector("[data-list-save-error]", state="detached", timeout=10_000)
+    except Exception:
+        raise AssertionError("Try again did not clear the save error")
+    rows = requests.get(f"{backend}/api/list", timeout=15, headers={"Authorization": f"Bearer {token}"},
+                        params={"season": SEEDED_SEASON, "year": SEEDED_YEAR}).json()
+    saved = next((r.get("customName") for r in rows if r["mediaId"] == ids[0]), None)
+    assert saved == "renamed by flow 45", f"Try again did not save the rename: the server has {saved!r}"
+    step(45, "PASS - load and save failures are both shown, Retry brings the list back "
+             "and Try again saves")
 
 
 def test_options_auth_races(page, backend: str, frontend: str):
@@ -5243,12 +5255,23 @@ def test_expanded_ranking(page, backend: str, frontend: str, token: str):
         # Where Rank it puts the show is the account's "Add Watched to" option,
         # which other flows may have changed - so move away from whichever end.
         key, d = ("ArrowUp", -2) if start >= 2 else ("ArrowDown", 2)
-        page.keyboard.press(key)
-        page.wait_for_timeout(80)
-        page.keyboard.press(key)
-        page.wait_for_timeout(1500)
+        patches: list = []
+        def on_rank(req):
+            if req.method == "PATCH" and req.url.rstrip("/").endswith("/api/list/rank"):
+                patches.append(req.url)
+        page.on("request", on_rank)
+        try:
+            page.keyboard.press(key)
+            page.wait_for_timeout(80)
+            page.keyboard.press(key)
+            page.wait_for_timeout(1500)
+        finally:
+            page.remove_listener("request", on_rank)
         moved = watched_order(backend, token).index(placing)
         assert moved == start + d, f"two {key}s moved the show from #{start + 1} to #{moved + 1}"
+        # A held arrow repeats ~30/s against a per-IP limit the group shares:
+        # presses inside the save delay must go as one save.
+        assert len(patches) == 1, f"two quick {key}s sent {len(patches)} rank saves, not 1"
 
         step(48, "step 5/6: \"put it last\" puts it last")
         page.wait_for_timeout(600)  # past the repeated-press guard

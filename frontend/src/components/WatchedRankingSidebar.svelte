@@ -2,6 +2,8 @@
   import { options } from '../stores/options';
   import { createEventDispatcher, afterUpdate } from 'svelte';
   import { moveIndex, nudgeTarget } from '../lib/rankPlacement';
+  import { displayTitle } from '../lib/titles';
+  import PlacingArrows from './PlacingArrows.svelte';
 
   /**
    * An extremely light-weight sidebar that lets the user rank their watched
@@ -119,13 +121,8 @@
     return clientY < mid ? idx : idx + 1;
   }
 
-  // Helpers to obtain the display title respecting user preference.
   function getDisplayTitle(item: any): string {
-    if (item.customName) return item.customName;
-    const lang = $options.titleLanguage;
-    if (lang === 'ROMAJI') return item.title?.romaji || item.title?.english || item.title?.native || '';
-    if (lang === 'NATIVE') return item.title?.native || item.title?.english || item.title?.romaji || '';
-    return item.title?.english || item.title?.romaji || item.title?.native || '';
+    return displayTitle(item, $options.titleLanguage);
   }
 
   // Touch event handling for mobile drag-and-drop
@@ -358,10 +355,7 @@
           {/key}
 
           {#if item.id === placingId}
-            <span class="flex flex-col gap-0.5 shrink-0">
-              <button class="btn btn-xs btn-square btn-outline btn-primary" aria-label="Move up" on:click|stopPropagation={() => nudge(-1)}>&#9650;</button>
-              <button class="btn btn-xs btn-square btn-outline btn-primary" aria-label="Move down" on:click|stopPropagation={() => nudge(1)}>&#9660;</button>
-            </span>
+            <PlacingArrows on:nudge={(e) => nudge(e.detail)} />
           {:else if placingId == null}<!-- no X on other rows while ranking -->
           <!-- Unwatch button appears on hover -->
           <button

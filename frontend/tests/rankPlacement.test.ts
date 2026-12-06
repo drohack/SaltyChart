@@ -1,10 +1,11 @@
 // Outside src/ on purpose: svelte-check type-checks src/ without Node's types.
 // Run: npm run test:unit
 //
-// moveIndex/nudgeTarget decide every reorder on Randomize - the Watched rail's
-// drag and arrows and the expanded ranking's drop line, "put it last" and
-// arrows all save whatever these return. An off-by-one here reads as "the show
-// landed one place from where I dropped it", which nobody reports as a bug.
+// moveIndex/nudgeTarget/insertAt decide every reorder on Home and Randomize -
+// the sidebars' drags and arrows, the pop-up's Add and click-to-add, and the
+// expanded ranking's drop line, "put it last" and arrows all save whatever
+// these return. An off-by-one here reads as "the show landed one place from
+// where I dropped it", which nobody reports as a bug.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertAt, moveIndex, nudgeTarget } from '../src/lib/rankPlacement.ts';

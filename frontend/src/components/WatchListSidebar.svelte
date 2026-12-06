@@ -8,17 +8,15 @@
   export let user: string | null = null;
 import { dragged } from '../stores/drag';
 import { authToken } from '../stores/auth';
-// Reactive trigger for title-language changes
+import { titleIn } from '../lib/titles';
+import PlacingArrows from './PlacingArrows.svelte';
 /**
- * Get display title based on user's language preference and custom labels.
+ * The row's name. `customNames` alone, not `item.customName`: it is seeded
+ * from the list's names (`seedNames`) and holds every edit since, including
+ * a name just emptied, which must show the series name again.
  */
 function getItemTitle(item: any): string {
-  const custom = customNames[item.id];
-  if (custom) return custom;
-  const lang = $options.titleLanguage;
-  if (lang === 'ROMAJI') return item.title?.romaji || item.title?.english || item.title?.native || '';
-  if (lang === 'NATIVE') return item.title?.native || item.title?.english || item.title?.romaji || '';
-  return item.title?.english || item.title?.romaji || item.title?.native || '';
+  return customNames[item.id] || titleIn(item.title, $options.titleLanguage);
 }
 
 import { createEventDispatcher } from 'svelte';
@@ -146,7 +144,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
 
     workEl.style.width = 'max-content';
 
-    // Ensure the heading isn’t clipped vertically in the capture.
+    // Ensure the heading isn't clipped vertically in the capture.
     const heading = workEl.querySelector('h3') as HTMLElement | null;
     if (heading) {
       heading.style.lineHeight = '1.45';
@@ -213,7 +211,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
       workEl.scrollTop = 0;
 
       // Determine background colour to use for the capture (fallback to first
-      // list item’s background if the sidebar is transparent).
+      // list item's background if the sidebar is transparent).
       const firstItem = workEl.querySelector('li');
       const bgOverride = firstItem
         ? getComputedStyle(firstItem).backgroundColor || '#ffffff'
@@ -239,13 +237,13 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
       posters.forEach((p) => (p.style.display = 'none'));
 
       // Add a temporary style element that forces all borders transparent so
-      // dom-to-image doesn’t fall back to white when CSS variables are lost.
+      // dom-to-image doesn't fall back to white when CSS variables are lost.
       borderFix = document.createElement('style');
       borderFix.textContent = '*{border-color:transparent !important;}';
       workEl.prepend(borderFix);
 
       // Remove list-item borders-they render as white lines in the exported
-      // image because CSS variables aren’t resolved in the cloned DOM.
+      // image because CSS variables aren't resolved in the cloned DOM.
       items = Array.from(workEl.querySelectorAll('li'));
       itemBorders = items.map((it) => it.style.border);
       items.forEach((it) => (it.style.border = 'none'));
@@ -708,7 +706,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
             dragIdx = -1;
             placeholder = -1;
           }}>
-          <!-- Material ‘grip-vertical’ icon (six dots) to match Copy/Settings icons -->
+          <!-- Material 'grip-vertical' icon (six dots) to match Copy/Settings icons -->
           <svg
             xmlns="http://www.w3.org/2000/svg"
             viewBox="0 0 24 24"
@@ -739,10 +737,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
           </button>
           {/key}
           {#if item.id === placingId}
-            <span class="flex flex-col gap-0.5 shrink-0" data-share-hide>
-              <button class="btn btn-xs btn-square btn-outline btn-primary" aria-label="Move up" data-rank-up on:click|stopPropagation={() => nudge(-1)}>&#9650;</button>
-              <button class="btn btn-xs btn-square btn-outline btn-primary" aria-label="Move down" data-rank-down on:click|stopPropagation={() => nudge(1)}>&#9660;</button>
-            </span>
+            <PlacingArrows on:nudge={(e) => nudge(e.detail)} />
           {/if}
         </li>
       {/each}

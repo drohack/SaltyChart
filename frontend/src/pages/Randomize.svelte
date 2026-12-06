@@ -10,6 +10,9 @@ import { allUsers as nicknameAllUsers, selectedUsers as nicknameSelected, toggle
 import { checkAvailability, checkAvailabilityMany, forgetAvailability, mediaConfigured, libraryStatus, type MediaAvailability } from '../stores/jellyfin';
 import { loadCastSdk, loadVideoJs, prewarm, playbackInfo, isItemGone } from '../lib/jellyfinPrewarm';
 import { apiFetch, apiJson, QUICK, SEASON, ApiError } from '../lib/remote';
+import { createSaveQueue } from '../lib/saveQueue';
+import { chosenNicknames, fetchNicknames, wantsNicknames, type Nickname } from '../lib/nicknames';
+import { displayTitle, titleIn } from '../lib/titles';
 
 /** Set when a hide/show write failed and the optimistic change was put back. */
 let hideWriteError = '';
@@ -72,7 +75,7 @@ let hideWriteError = '';
         return typeof entry.order === 'number' ? entry.order + 1 : null;
       })()
     : null;
-  let nicknameList: Array<{ userName: string; nickname: string | null; rank: number | null }> = [];
+  let nicknameList: Nickname[] = [];
 
   // Upload images modal state
   let showImageUploadModal = false;
@@ -295,20 +298,16 @@ let hideWriteError = '';
     if (failed.length) revertHidden(failed, !targetHidden, 1);
   }
 
-  // Fetch nickname list whenever the show pane opens (and selected differs). Guarded by
-  // the id it was asked for: opening a second show before the first answered
-  // let the first show's nicknames land last.
-  $: if (showModal && selected) loadNicknames(selected.id);
+  // Fetch the nicknames whenever the show pane opens (and selected differs).
+  $: if (showModal && selected) loadNicknames(selected.id, wantsNicknames($nicknameSelected, $activeUserName));
 
-  async function loadNicknames(mediaId: number) {
-    try {
-      const list = await apiJson<any[]>(`/api/list/nicknames?mediaId=${mediaId}`, {}, {
-        timeoutMs: QUICK, label: 'nicknames'
-      });
-      if (selected?.id === mediaId) nicknameList = list;
-    } catch {
-      if (selected?.id === mediaId) nicknameList = [];
-    }
+  async function loadNicknames(mediaId: number, wanted: boolean) {
+    nicknameList = [];
+    if (!wanted) return;
+    const rows = await fetchNicknames(mediaId);
+    // Opening a second show before the first answered must not let the
+    // first show's nicknames land last.
+    if (selected?.id === mediaId) nicknameList = rows;
   }
 
   // -- Library availability (never blocks the pane) -------------------
@@ -747,7 +746,7 @@ let hideWriteError = '';
   // ------------------------------------------------------------------
   // Guard: page only makes sense when the user is logged-in.  When the
   // token disappears (logout) we reset state *and* navigate away to the
-  // home page so users don’t interact with a stale wheel.
+  // home page so users don't interact with a stale wheel.
   // ------------------------------------------------------------------
 
   $: if (!$authToken) {
@@ -1106,7 +1105,7 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
 
   // Seed watchedRank whenever the underlying watched list changes *and* the
   // rank array does not already include the same set of IDs.  This preserves
-  // the user’s manual ordering across reactive re-computations triggered by
+  // the user's manual ordering across reactive re-computations triggered by
   // other state (e.g. title-language switch, rename, etc.).
   $: {
     const ids = watchedEntries.map((w) => w.mediaId);
@@ -1148,6 +1147,7 @@ import SliceWorker from '../workers/slice-worker?worker';
   import RankingExpanded from '../components/RankingExpanded.svelte';
   import CopyListPanel from '../components/CopyListPanel.svelte';
   import WatchControl from '../components/WatchControl.svelte';
+  import NicknameList from '../components/NicknameList.svelte';
 import { onDestroy } from 'svelte';
 const sliceWorker: Worker = new SliceWorker();
 
@@ -1185,7 +1185,7 @@ const sliceWorker: Worker = new SliceWorker();
     /*
      * More organic click made from a short burst of white noise passed through
      * a low-pass filter with exponential volume decay.  This avoids the
-     * robotic “beep” character of pure oscillators while staying file-less.
+     * robotic "beep" character of pure oscillators while staying file-less.
      */
     if (!audioCtx) return;
 
@@ -1239,10 +1239,10 @@ const sliceWorker: Worker = new SliceWorker();
     if (!audioCtx) return;
 
     /*
-     * Softer “trumpet-ish” celebration riff:
-     *   • Triangle waveform for a brassy but less harsh timbre.
-     *   • Gentle low-pass filter sweeps on each note.
-     *   • Reduced gain so it sits underneath the UI sounds.
+     * Softer "trumpet-ish" celebration riff:
+     *   - Triangle waveform for a brassy but less harsh timbre.
+     *   - Gentle low-pass filter sweeps on each note.
+     *   - Reduced gain so it sits underneath the UI sounds.
      */
 
     if (!audioCtx) return;
@@ -1407,7 +1407,7 @@ const sliceWorker: Worker = new SliceWorker();
     const currentAngle = ((rotation % 360) + 360) % 360;
     let delta = targetAngle - currentAngle;
     if (delta <= 0) delta += 360;
-    // add at least 720° extra spins every time
+    // two extra full turns every time
     delta += 720;
 
     if (wheelEl) {
@@ -1430,7 +1430,7 @@ const sliceWorker: Worker = new SliceWorker();
     const ticks = Math.floor(delta / segAngle);
     const durationMs = 4000; // CSS transition duration
 
-    // Limit audible ticks so they don’t become an overwhelming buzz when many
+    // Limit audible ticks so they don't become an overwhelming buzz when many
     // slices are present.  We cap to MAX_AUDIBLE_TICKS clicks by skipping evenly.
     const MAX_AUDIBLE_TICKS = 40;
     const skipFactor = Math.max(1, Math.ceil(ticks / MAX_AUDIBLE_TICKS));
@@ -1647,30 +1647,13 @@ $: {
       const idx = idOrder.indexOf(entry.mediaId);
       return idx !== -1 ? { ...entry, watchedRank: idx } : entry;
     });
-    if ($authToken) queueRankSave({ season, year, ids: idOrder });
+    if ($authToken) rankSaves.queue({ season, year, ids: idOrder });
   }
 
-  // Rank saves are debounced and sent one at a time. Each arrow press used to
-  // PATCH at once: a held arrow repeats ~30/s against production's 120/min
-  // per-IP limit (shared by the whole group on one connection), and with no
-  // ordering two saves could land in either order, leaving the server on an
-  // order the screen no longer showed. Only the latest order matters, so a
-  // newer one replaces a waiting one. The season is captured when queued, so a
-  // save straddling a season change still goes to the season it belongs to.
+  // Debounced, one at a time, latest wins (`lib/saveQueue.ts`).
   type RankSave = { season: string; year: number; ids: number[] };
-  let rankSavePending: RankSave | null = null;
-  let rankSaveInFlight = false;
-  let rankSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  function queueRankSave(save: RankSave) {
-    rankSavePending = save;
-    if (rankSaveTimer) clearTimeout(rankSaveTimer);
-    rankSaveTimer = setTimeout(() => void flushRankSave(), 400);
-  }
-  async function flushRankSave() {
-    if (rankSaveInFlight || !rankSavePending) return;
-    const save = rankSavePending;
-    rankSavePending = null;
-    rankSaveInFlight = true;
+  const rankSaves = createSaveQueue(sendRankSave);
+  async function sendRankSave(save: RankSave) {
     try {
       const res = await apiFetch('/api/list/rank', {
         method: 'PATCH',
@@ -1682,18 +1665,15 @@ $: {
       console.error('[Randomize] rank order not saved', err);
       hideWriteError = "Couldn't save the new order - put back.";
       setTimeout(() => (hideWriteError = ''), 8000);
-      // The server is the truth. Re-reading alone did not put it back:
-      // `watchedRank` is rebuilt only when its SET of ids changes, and a
-      // reorder never changes the set, so the rail kept the unsaved order.
-      // Emptying it forces the rebuild from what the server returned.
-      rankSavePending = null;
+      // The server is the truth: an order queued on top of this one goes
+      // too. Re-reading alone would not put the rail back - `watchedRank` is
+      // rebuilt only when its SET of ids changes, and a reorder never changes
+      // the set. Emptying it forces the rebuild from what the server returned.
+      rankSaves.drop();
       if (save.season === season && save.year === year) {
         await fetchBoth();
         watchedRank = [];
       }
-    } finally {
-      rankSaveInFlight = false;
-      if (rankSavePending) void flushRankSave();
     }
   }
 
@@ -1939,26 +1919,18 @@ $: {
   }
 
   function getDisplayTitle(item: any): string {
-    if (item.customName) return item.customName;
-    const lang = $options.titleLanguage;
-    if (lang === 'ROMAJI') return item.title?.romaji || item.title?.english || item.title?.native || '';
-    if (lang === 'NATIVE') return item.title?.native || item.title?.english || item.title?.romaji || '';
-    return item.title?.english || item.title?.romaji || item.title?.native || '';
+    return displayTitle(item, $options.titleLanguage);
   }
   // Like getDisplayTitle, but ignores any customName.
   function getBaseTitle(item: any): string {
-    const lang = $options.titleLanguage;
-    if (lang === 'ROMAJI') return item.title?.romaji || item.title?.english || item.title?.native || '';
-    if (lang === 'NATIVE') return item.title?.native || item.title?.english || item.title?.romaji || '';
-    return item.title?.english || item.title?.romaji || item.title?.native || '';
+    return titleIn(item.title, $options.titleLanguage);
   }
-  // For the show pane - ignores the user's title-language preference.
+  // For the show pane - these ignore the user's title-language preference.
   function getEnglishTitle(item: any): string {
-    return item.title?.english || item.title?.romaji || item.title?.native || '';
+    return titleIn(item.title, 'ENGLISH');
   }
-  // For the show pane - ignores the user's title-language preference.
   function getRomajiTitle(item: any): string {
-    return item.title?.romaji || item.title?.english || item.title?.native || '';
+    return titleIn(item.title, 'ROMAJI');
   }
   function normalizeTitle(title: string): string {
     return title.toLowerCase().replace(/[\s\W_]+/g, '');
@@ -2680,19 +2652,7 @@ $: {
           </div>
           <div class="pg-nicks min-h-0 overflow-y-auto text-sm" data-nickname-col>
             <h4 class="font-semibold mb-1">Other users' nicknames</h4>
-            <ul class="flex flex-col gap-1">
-              {#each nicknameList.filter(n => $nicknameSelected.has(n.userName) && n.userName !== $activeUserName) as n}
-                <li class="rounded bg-base-200 px-2 py-1" data-nickname-row={n.userName}>
-                  <div class="flex items-baseline justify-between gap-2">
-                    <span class="font-medium truncate">{n.userName}</span>
-                    {#if n.rank != null}<span class="text-xs opacity-60 shrink-0">#{n.rank}</span>{/if}
-                  </div>
-                  {#if n.nickname}<div class="break-words leading-snug">{n.nickname}</div>{/if}
-                </li>
-              {:else}
-                <li class="italic opacity-60">None selected</li>
-              {/each}
-            </ul>
+            <NicknameList rows={chosenNicknames(nicknameList, $nicknameSelected, $activeUserName)} emptyText="None selected" />
           </div>
           <div class="pg-acts flex items-center gap-2" data-pane-actions>
               {#if placingId === selected.id}

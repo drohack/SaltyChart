@@ -1,5 +1,6 @@
 <script lang="ts">
 import { options } from '../stores/options';
+import { titleIn } from '../lib/titles';
 import DOMPurify from 'dompurify';
 // Reactive trigger so title-language changes re-render grid
 
@@ -126,13 +127,8 @@ import DOMPurify from 'dompurify';
     return relationTags(show.relations).length > 0;
   }
 
-  // Get display title based on user preference
   function getDisplayTitle(show: any): string {
-    const lang = $options.titleLanguage;
-    if (lang === 'ROMAJI') return show.title.romaji ?? show.title.english ?? show.title.native ?? '';
-    if (lang === 'NATIVE') return show.title.native ?? show.title.english ?? show.title.romaji ?? '';
-    // default English
-    return show.title.english ?? show.title.romaji ?? show.title.native ?? '';
+    return titleIn(show.title, $options.titleLanguage);
   }
 
   $: displayedAnime = (() => {

@@ -8,6 +8,7 @@ import { get } from 'svelte/store';
 import { options } from '../stores/options';
 import LoadingSpinner from '../components/LoadingSpinner.svelte';
 import { apiFetch, apiJson, QUICK, SEASON } from '../lib/remote';
+import { titleIn } from '../lib/titles';
 // Reactive trigger for title-language changes
   // combobox component
   import Select from 'svelte-select';
@@ -217,12 +218,12 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     // Let content dictate width
     clone.style.width = 'max-content';
 
-    // Hide share button inside the clone so it doesn’t appear in the output
+    // Hide share button inside the clone so it doesn't appear in the output
     const shareBtn = clone.querySelector('[data-share-btn]') as HTMLElement | null;
     if (shareBtn) shareBtn.style.display = 'none';
 
     /* ------------------------------------------------------------------
-     * Capture selected labels BEFORE cloning so we don’t rely on copying
+     * Capture selected labels BEFORE cloning so we don't rely on copying
      * values afterwards (which was still failing due to DaisyUI styling).
      * We store an array of strings in the same order as the <select>s.
      * ----------------------------------------------------------------*/
@@ -265,7 +266,7 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     posters.forEach((p) => (p.style.display = 'none'));
 
     // Global border fix - remove default white borders some components gain
-    // when CSS variables aren’t resolved in the cloned DOM (mirrors My List).
+    // when CSS variables aren't resolved in the cloned DOM (mirrors My List).
     const borderFix = document.createElement('style');
     borderFix.textContent = '*{border-color:transparent !important;}';
     clone.prepend(borderFix);
@@ -304,7 +305,7 @@ let rankTypeB: 'pre' | 'post' = 'pre';
         }
       });
 
-      // Determine a reasonable background colour - prefer the first cell’s
+      // Determine a reasonable background colour - prefer the first cell's
       // background; fallback to the document body.
       let bgOverride = getComputedStyle(document.body).backgroundColor || '#ffffff';
       const firstCell = clone.querySelector('div,header') as HTMLElement | null;
@@ -316,7 +317,7 @@ let rankTypeB: 'pre' | 'post' = 'pre';
       }
 
       // Measure final dimensions after all tweaks
-      // Re-measure final size and add small buffer so right/bottom aren’t cut
+      // Re-measure final size and add small buffer so right/bottom aren't cut
       let { width: captureWidth, height: captureHeight } = wrapper.getBoundingClientRect();
       // Add generous right-side buffer so nothing appears flush/cut.
       captureWidth += 40; // 40-px padding on right
@@ -439,9 +440,9 @@ let rankTypeB: 'pre' | 'post' = 'pre';
 
   // ------------------------------------------------------------------
   // Logout handler - when the auth token disappears we should:
-  //   • Clear any stored comparison target in localStorage.
-  //   • Reset local component state (selectedOther, lists, etc.).
-  //   • Navigate the user back to the main anime page (/).
+  //   - Clear any stored comparison target in localStorage.
+  //   - Reset local component state (selectedOther, lists, etc.).
+  //   - Navigate the user back to the main anime page (/).
   // ------------------------------------------------------------------
 
   $: if (!$authToken) {
@@ -550,11 +551,7 @@ let rankTypeB: 'pre' | 'post' = 'pre';
    * Safe against missing anime entries.
    */
   function getDisplayTitle(anime: any | undefined): string {
-    if (!anime?.title) return '';
-    const lang = $options.titleLanguage;
-    if (lang === 'ROMAJI') return anime.title.romaji || anime.title.english || anime.title.native || '';
-    if (lang === 'NATIVE') return anime.title.native || anime.title.english || anime.title.romaji || '';
-    return anime.title.english || anime.title.romaji || anime.title.native || '';
+    return titleIn(anime?.title, $options.titleLanguage);
   }
   function buildRows(): RankedItem[] {
     // Only user A is required; listB may be null/empty when no 2nd user is

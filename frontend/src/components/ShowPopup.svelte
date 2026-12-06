@@ -9,8 +9,10 @@
   import TrailerPlayer from './TrailerPlayer.svelte';
   import { options } from '../stores/options';
   import { userName } from '../stores/auth';
+  import NicknameList from './NicknameList.svelte';
   import { selectedUsers as nicknameSelected } from '../stores/nicknameUsers';
-  import { apiJson, QUICK } from '../lib/remote';
+  import { chosenNicknames, fetchNicknames, wantsNicknames, type Nickname } from '../lib/nicknames';
+  import { titleIn } from '../lib/titles';
 
   export let show: any = null;
   export let loggedIn = false;
@@ -47,13 +49,7 @@
     dispatch('close');
   }
 
-  function titleIn(s: any, lang: string): string {
-    if (lang === 'ROMAJI') return s.title.romaji ?? s.title.english ?? s.title.native ?? '';
-    if (lang === 'NATIVE') return s.title.native ?? s.title.english ?? s.title.romaji ?? '';
-    return s.title.english ?? s.title.romaji ?? s.title.native ?? '';
-  }
-
-  $: title = show ? titleIn(show, $options.titleLanguage) : '';
+  $: title = show ? titleIn(show.title, $options.titleLanguage) : '';
   // The title in the other spellings, for a show better known by one of them.
   $: altTitles = show
     ? [show.title.english, show.title.romaji].filter((t: string | null) => t && t !== title)
@@ -129,27 +125,18 @@
   }
 
   // -- Other users' nicknames -------------------------------------------
-  // Only the people chosen under "Nicknames from" (Randomize), never yourself,
-  // and the section is left out entirely when that leaves nobody - nor is it
-  // asked for: the route sits behind the public-list rate limit (publicListLimiter).
-  let nicknameList: Array<{ userName: string; nickname: string | null; rank: number | null }> = [];
-  $: wantsNicknames = [...$nicknameSelected].some((u) => u !== $userName);
-  $: loadNicknames(show?.id, wantsNicknames);
+  // The section is left out entirely when there are none to show.
+  let nicknameList: Nickname[] = [];
+  $: loadNicknames(show?.id, wantsNicknames($nicknameSelected, $userName));
   async function loadNicknames(mediaId: number | undefined, wanted: boolean) {
     nicknameList = [];
     if (!mediaId || !wanted) return;
-    try {
-      const list = await apiJson<any[]>(`/api/list/nicknames?mediaId=${mediaId}`, {}, {
-        timeoutMs: QUICK, label: 'nicknames'
-      });
-      // Guarded by the id it was asked for: a second show opened before the
-      // first answered must not get the first show's nicknames.
-      if (show?.id === mediaId) nicknameList = list;
-    } catch {
-      if (show?.id === mediaId) nicknameList = [];
-    }
+    const rows = await fetchNicknames(mediaId);
+    // A second show opened before the first answered must not get the
+    // first show's nicknames.
+    if (show?.id === mediaId) nicknameList = rows;
   }
-  $: otherNicknames = nicknameList.filter((n) => $nicknameSelected.has(n.userName) && n.userName !== $userName);
+  $: otherNicknames = chosenNicknames(nicknameList, $nicknameSelected, $userName);
 </script>
 
 <svelte:window on:keydown={handleWindowKey} />
@@ -223,17 +210,7 @@
             {#if otherNicknames.length}
               <div class="popup-nicks">
               <h3 class="font-semibold mb-1 mt-0 text-sm">Other users' nicknames</h3>
-              <ul class="flex flex-col gap-1 mb-3" data-popup-nicknames>
-                {#each otherNicknames as n}
-                  <li class="rounded bg-base-200 px-2 py-1" data-nickname-row={n.userName}>
-                    <div class="flex items-baseline justify-between gap-2">
-                      <span class="font-medium truncate">{n.userName}</span>
-                      {#if n.rank != null}<span class="text-xs opacity-60 shrink-0">#{n.rank}</span>{/if}
-                    </div>
-                    {#if n.nickname}<div class="break-words leading-snug">{n.nickname}</div>{/if}
-                  </li>
-                {/each}
-              </ul>
+              <NicknameList rows={otherNicknames} class="mb-3" data-popup-nicknames />
               </div>
             {/if}
             {#if show.description}
