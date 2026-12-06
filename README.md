@@ -57,6 +57,27 @@ lives at `backend/prisma/prisma/data.db`.
 
 If port 3000 is already in use: `netstat -ano | grep ':3000'` then `taskkill /PID <pid> /F`.
 
+**Copy production's trailer subtitles into the dev DB** before testing trailers
+locally. A dev backend that has not seen a trailer downloads it from YouTube,
+which spends the repo's YouTube budget on work production already did.
+`tools/pull_prod_subtitles.py` copies production's finished translations and
+its YouTube-caption verdicts instead, and never asks production for anything
+it has not already cached:
+
+```bash
+# Once per 7 days: a production admin token, kept OUTSIDE the repo.
+# On the production site, DevTools console: copy(localStorage.getItem('token'))
+# then paste it into %USERPROFILE%\.saltychart-prod.tok (notepad, not Get-Clipboard
+# after copying this line - the clipboard then holds the command, not the token).
+py -3.13 -u tools/pull_prod_subtitles.py --dry-run --season WINTER:2027 --season FALL:2026
+py -3.13 -u tools/pull_prod_subtitles.py --season WINTER:2027 --season FALL:2026
+```
+
+With no `--season` it copies production's default pair (current + next). Pick
+the season Home opens on plus the one before it (Leftovers). Re-runs skip what
+is already local at an equal or better model, and requests are paced under
+production's 120/min per-IP limit (`PACE_S` in the script).
+
 ---
 
 ## Environment variables
@@ -105,6 +126,32 @@ be demoted or deleted, so the site cannot end up with no way in.
 SaltyChart is under active development. The list below summarises key
 additions so new contributors are not caught off-guard. Grouping is rough
 chronological order; all features listed are live.
+
+**Home: watch, name and rank a show in one place**
+- Click a show's trailer or cover and it opens beside My List: the trailer
+  (with our subtitles), the poster and description in large type for a TV,
+  other people's nicknames, a box for
+  your own name for it and **Add to My List**. The grid stays where it was.
+  Once the show is in My List, typing in that box renames it there as you type,
+  and its My List row has arrows to move it, however you opened it. The
+  trailer plays when you clicked the trailer; any other way, the cursor is
+  in the name box and the trailer waits for you.
+- Dragging a show into My List (or pressing "watched trailer") still works.
+  With "Prompt rename when adding" on, it opens the same view for that show,
+  ready to type its name, with the trailer waiting until you play it and the
+  arrows on its My List row to move it.
+- Double-click a show in My List to rename it: the same view opens with its
+  name selected, so you can type straight over it. **Remove from My List** is
+  there too.
+- Add puts the show at the top or bottom of My List - your choice, saved to
+  your account ("Add new shows to", beside the season countdown) - and keeps
+  it highlighted while you move it with the arrows (or the arrow keys) or click
+  the show it beats, all while the trailer keeps playing. A click on a My List row adds the open show right
+  above that row instead (or under the last row, to add it last).
+- **Expand ranking** (PC, the same button as on Randomize) shows your whole
+  list at once beside My List, for dragging a long list into order; it pauses the trailer and Collapse picks it back up.
+- On a phone the show fills the screen, and Add pauses the trailer and opens
+  My List over it with the show ready to place.
 
 **Progressive Home loading**
 - The season toolbar and section headers render immediately; each section

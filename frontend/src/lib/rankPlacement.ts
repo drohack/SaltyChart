@@ -1,6 +1,6 @@
-// Pure reorder helpers shared by the Watched rail (WatchedRankingSidebar) and
-// the expanded ranking (RankingExpanded), so both place and drag a show the
-// same way and save through the same parent handler.
+// Pure reorder helpers shared by every ranked list - Randomize's Watched rail
+// and Home's My List, and the expanded ranking both open - so a show is placed
+// and dragged the same way everywhere.
 
 /**
  * Move the item at `from` so it ends up in front of what is now at `to`
@@ -22,4 +22,13 @@ export function nudgeTarget(i: number, d: number, length: number): number | null
   if (d < 0 && i > 0) return i - 1;
   if (d > 0 && i < length - 1) return i + 2;
   return null;
+}
+
+/**
+ * A new array with `item` in front of what is now at `index` - 0 is the top,
+ * `list.length` the bottom. Out-of-range indexes clamp to those two ends.
+ */
+export function insertAt<T>(list: T[], item: T, index: number): T[] {
+  const at = Math.max(0, Math.min(list.length, index));
+  return [...list.slice(0, at), item, ...list.slice(at)];
 }

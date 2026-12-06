@@ -80,6 +80,15 @@ re-run asks only for ids it has never seen. skyhook is Sonarr's free proxy: run
 it when the ladder or the corpus changes, not in a loop, and quote the run
 rather than the numbers in the docs.
 
+## Testing trailers locally: copy production's subtitles first
+
+`tools/pull_prod_subtitles.py` fills the dev `SubtitleCache` from production
+(usage in `README.md`, *Local dev*), so opening trailers on a dev backend
+serves cached translations instead of downloading. It reaches no YouTube host:
+it fetches only rows production's admin report shows as cached and aborts on
+the first answer that is not a cache hit. The guard does not count it, and
+should not.
+
 ## Never parallelise YouTube downloads, and never retry through a bot challenge
 
 Both batch translators download **serially behind a delay**

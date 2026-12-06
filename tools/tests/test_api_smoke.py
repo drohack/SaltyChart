@@ -222,6 +222,7 @@ def main():
         "hideFromCompare": True,
         "nicknameUserSel": [],
         "addWatchedTo": "TOP",
+        "addToListAt": "TOP",
     }
     r = requests.put(f"{backend}/api/options", json=payload,
                      headers=auth_headers, timeout=5)
@@ -231,6 +232,15 @@ def main():
     r = requests.get(f"{backend}/api/options", headers=auth_headers, timeout=5)
     if r.json().get("theme") != "NIGHT" or r.json().get("hideFromCompare") is not True:
         fail(10, f"options change not persisted: {r.json()}")
+    # Home's "Add new shows to" choice is per account, so it must survive the
+    # round trip - and a value that is neither end must not be stored.
+    if r.json().get("addToListAt") != "TOP":
+        fail(10, f"addToListAt TOP was not persisted: {r.json().get('addToListAt')!r}")
+    r = requests.put(f"{backend}/api/options", json={**payload, "addToListAt": "SIDEWAYS"},
+                     headers=auth_headers, timeout=5)
+    r = requests.get(f"{backend}/api/options", headers=auth_headers, timeout=5)
+    if r.json().get("addToListAt") != "BOTTOM":
+        fail(10, f"an invalid addToListAt was stored as {r.json().get('addToListAt')!r}, not BOTTOM")
     step(10, "PASS - options round-trip works")
 
     # --------- 11/12  PATCH /api/list/rank - reorder watched items ---------

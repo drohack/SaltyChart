@@ -93,6 +93,8 @@ model Settings {
   hideFromCompare Boolean @default(false)
   /// Where to add newly watched items: TOP or BOTTOM
   addWatchedTo    String  @default("BOTTOM")
+  /// Where Home's show pop-up adds a new show to My List: TOP or BOTTOM (raw-SQL column)
+  addToListAt     String  @default("BOTTOM")
   /// JSON array: which users' custom nicknames to surface in pop-ups (raw-SQL column)
   nicknameUserSel String?
   /// JSON: per-video subtitle on/off preferences (raw-SQL column)

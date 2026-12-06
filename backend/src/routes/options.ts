@@ -12,7 +12,8 @@ const DEFAULT_OPTIONS = {
   videoAutoplay: true,
   hideFromCompare: false,
   nicknameUserSel: [],
-  addWatchedTo: 'BOTTOM'
+  addWatchedTo: 'BOTTOM',
+  addToListAt: 'BOTTOM'
 }; 
 
 /**
@@ -45,18 +46,22 @@ router.get('/', requireAuth, async (req: AuthRequest, res) => {
  */
 router.put('/', requireAuth, async (req: AuthRequest, res) => {
   const userId = req.userId!;
-  let { theme, titleLanguage, videoAutoplay, hideFromCompare, nicknameUserSel, addWatchedTo, subtitlePrefs } = req.body as {
+  let { theme, titleLanguage, videoAutoplay, hideFromCompare, nicknameUserSel, addWatchedTo, addToListAt, subtitlePrefs } = req.body as {
     theme?: string;
     titleLanguage?: string;
     videoAutoplay?: boolean;
     hideFromCompare?: boolean;
     nicknameUserSel?: string[];
     addWatchedTo?: string;
+    addToListAt?: string;
     subtitlePrefs?: object;
   };
 
   if (!Array.isArray(nicknameUserSel)) nicknameUserSel = [];
   if (!addWatchedTo) addWatchedTo = 'BOTTOM';
+  // Anything but the two ends is a client bug; store the default rather than
+  // a value Home would have to guess about.
+  if (addToListAt !== 'TOP') addToListAt = 'BOTTOM';
 
   // Basic validation
   if (!theme || !titleLanguage || typeof videoAutoplay !== 'boolean' || typeof hideFromCompare !== 'boolean') {
@@ -64,7 +69,7 @@ router.put('/', requireAuth, async (req: AuthRequest, res) => {
   }
   try {
     // Upsert *known* columns using Prisma, then update the nickname JSON,
-    // addWatchedTo, and subtitlePrefs separately via raw SQL - the columns the
+    // addWatchedTo, addToListAt and subtitlePrefs separately via raw SQL - the columns the
     // raw-SQL bootstrap adds, written the same way they are created.
     const createData: Prisma.SettingsCreateInput = {
       theme, titleLanguage, videoAutoplay, hideFromCompare,
@@ -78,11 +83,12 @@ router.put('/', requireAuth, async (req: AuthRequest, res) => {
       update: updateData
     });
 
-    // Persist nicknameUserSel, addWatchedTo, subtitlePrefs via raw UPDATE
+    // Persist nicknameUserSel, addWatchedTo, addToListAt, subtitlePrefs via raw UPDATE
     await prisma.$executeRawUnsafe(
-      `UPDATE "Settings" SET "nicknameUserSel" = ?, "addWatchedTo" = ?, "subtitlePrefs" = ? WHERE "userId" = ?`,
+      `UPDATE "Settings" SET "nicknameUserSel" = ?, "addWatchedTo" = ?, "addToListAt" = ?, "subtitlePrefs" = ? WHERE "userId" = ?`,
       JSON.stringify(nicknameUserSel),
       addWatchedTo,
+      addToListAt,
       subtitlePrefs ? JSON.stringify(subtitlePrefs) : null,
       userId
     );

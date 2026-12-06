@@ -598,12 +598,12 @@ loading; `SEASON` is 200s and `QUICK` (lists, options, users, availability) is
 `_mainReqId`, Randomize's `_loadReqId`): a late answer for the previous season
 must not overwrite the current one.
 
-- The main anime grid (`AnimeGridTranslate.svelte`) handles trailer subtitles
-  via `/api/translate`. If the video has YouTube English CC (checked via a
-  batch pre-fetch on page load), YouTube CC is shown and no translation runs.
-  Otherwise, Japanese CC is suppressed and Whisper-translated subtitles are
-  overlaid. Subtitles sync to the YouTube iframe API's `currentTime` and
-  support play/pause/scrub.
+- The trailer player (`TrailerPlayer.svelte`, in Home's show pop-up) handles
+  trailer subtitles via `/api/translate`. If the video has YouTube English CC
+  (checked via a batch pre-fetch on page load), YouTube CC is shown and no
+  translation runs. Otherwise, Japanese CC is suppressed and Whisper-translated
+  subtitles are overlaid. Subtitles sync to the YouTube iframe API's
+  `currentTime` and support play/pause/scrub.
 
 ### Additional UI features (grouped by surface)
 

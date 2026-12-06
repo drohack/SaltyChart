@@ -389,6 +389,7 @@ async function ensureDatabaseSchema() {
           "hideFromCompare" BOOLEAN NOT NULL DEFAULT 0,
           "nicknameUserSel" TEXT,
           "addWatchedTo" TEXT NOT NULL DEFAULT 'BOTTOM',
+          "addToListAt" TEXT NOT NULL DEFAULT 'BOTTOM',
           "subtitlePrefs" TEXT,
           FOREIGN KEY("userId") REFERENCES "User"("id") ON DELETE CASCADE
         );
@@ -409,6 +410,13 @@ async function ensureDatabaseSchema() {
       if (!hasAddWatchedTo) {
         console.log('[DB] Adding addWatchedTo column');
         await prisma.$executeRawUnsafe(`ALTER TABLE "Settings" ADD COLUMN "addWatchedTo" TEXT NOT NULL DEFAULT 'BOTTOM'`);
+      }
+
+      // Column migration for Settings: addToListAt
+      const hasAddToListAt = settingCols.some((c) => c.name === 'addToListAt');
+      if (!hasAddToListAt) {
+        console.log('[DB] Adding addToListAt column');
+        await prisma.$executeRawUnsafe(`ALTER TABLE "Settings" ADD COLUMN "addToListAt" TEXT NOT NULL DEFAULT 'BOTTOM'`);
       }
 
       // Column migration for Settings: subtitlePrefs

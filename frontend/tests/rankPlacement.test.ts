@@ -7,7 +7,7 @@
 // landed one place from where I dropped it", which nobody reports as a bug.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moveIndex, nudgeTarget } from '../src/lib/rankPlacement.ts';
+import { insertAt, moveIndex, nudgeTarget } from '../src/lib/rankPlacement.ts';
 
 const abcd = ['a', 'b', 'c', 'd'];
 
@@ -73,4 +73,33 @@ test('nudge swaps exactly one neighbour, and stops at the ends', () => {
       assert.deepEqual(moveIndex(abcd, i, to!), expected, `${i} ${d > 0 ? 'down' : 'up'}`);
     }
   }
+});
+
+// insertAt decides where a show lands when Home's pop-up adds it: Top, Bottom,
+// or in front of the My List row that was clicked. Off by one here reads as
+// "it landed one below the show I clicked".
+test('insertAt puts the item at the top', () => {
+  assert.deepEqual(insertAt(abcd, 'x', 0), ['x', 'a', 'b', 'c', 'd']);
+});
+
+test('insertAt at length puts the item at the bottom', () => {
+  assert.deepEqual(insertAt(abcd, 'x', 4), ['a', 'b', 'c', 'd', 'x'],
+    'an Add-to-bottom landed somewhere other than last');
+});
+
+test('insertAt puts the item in front of the row at that index', () => {
+  assert.deepEqual(insertAt(abcd, 'x', 2), ['a', 'b', 'x', 'c', 'd'],
+    'a click-to-add did not land in front of the clicked row');
+});
+
+test('insertAt clamps out-of-range indexes to top and bottom', () => {
+  assert.deepEqual(insertAt(abcd, 'x', -3), ['x', 'a', 'b', 'c', 'd']);
+  assert.deepEqual(insertAt(abcd, 'x', 99), ['a', 'b', 'c', 'd', 'x'],
+    'an index past the end did not clamp to the bottom');
+});
+
+test('insertAt never mutates the input list', () => {
+  const list = [...abcd];
+  insertAt(list, 'x', 1);
+  assert.deepEqual(list, abcd);
 });

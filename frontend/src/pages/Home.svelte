@@ -4,14 +4,17 @@ import SeasonSelect from '../components/SeasonSelect.svelte';
 import AnimeGrid from '../components/AnimeGridTranslate.svelte';
 import WatchListSidebar from '../components/WatchListSidebar.svelte';
 import SkeletonGrid from '../components/SkeletonGrid.svelte';
+import ShowPopup from '../components/ShowPopup.svelte';
+import RankingExpanded from '../components/RankingExpanded.svelte';
 import { authToken, userName } from '../stores/auth';
 import { seasonYear } from '../stores/season';
 import { get } from 'svelte/store';
-import { onMount } from 'svelte';
+import { onMount, tick } from 'svelte';
 
 import type { Season } from '../stores/season';
 import { nextSeasonInfo } from '../stores/season';
 import { apiFetch, apiJson, QUICK, SEASON } from '../lib/remote';
+import { options } from '../stores/options';
 
 
   // ------------------------------------------------------------------
@@ -69,7 +72,7 @@ import { apiFetch, apiJson, QUICK, SEASON } from '../lib/remote';
 
   // Pre-fetch English sub status for all trailers. Populated after each season load.
   let prefetchedSubs = new Map<string, boolean>();
-  // True once the batch has returned - openModal uses this to skip the 150ms
+  // True once the batch has returned - the trailer player uses this to skip the 150ms
   // precheck race for videos not in the map (batch already said: no English CC).
   let prefetchComplete = false;
   // Incremented on every prefetch call; stale responses are discarded when they
@@ -428,8 +431,173 @@ let autoRename = false;
   // watch list state
   let watchList: any[] = [];
 
-  // Reference to sidebar component to call promptRenameFor
+  /** The show in the pop-up. Its own object, not a card: Add can hide the card. */
+  let openShow: any = null;
+  /**
+   * False only when the trailer thumbnail opened the pop-up: that way in plays
+   * the trailer (the autoplay option); every other way puts the cursor in the
+   * name box, its name selected, and the trailer waits (the owner's rule).
+   */
+  let popupForNaming = false;
+
+  /** The trailer thumbnail: the show, playing. */
+  function openPopup(show: any) {
+    popupForNaming = false;
+    openShow = show;
+  }
+
+  /**
+   * Every other way in - the cover, a My List row (double-click or Enter), the
+   * expanded ranking, a show just added with Prompt rename on. The show's own
+   * pop-up may already be open, so the cursor is put there directly rather
+   * than only on opening.
+   */
+  async function openToName(show: any) {
+    if (!show) return;
+    popupForNaming = true;
+    openShow = shownById.get(show.id) ?? show;
+    await tick();
+    popupRef?.focusNameBox();
+  }
+
+  function removeOpenShow() {
+    if (!openShow) return;
+    sidebarRef?.removeShow(openShow.id);
+  }
+
+  function closePopup() {
+    closeDrawerOverShow(false);
+    openShow = null;
+    popupForNaming = false;
+  }
+
+  $: openEntry = openShow ? watchList.find((w) => w.mediaId === openShow.id) ?? null : null;
+  /**
+   * The show being placed: the open show, whenever it is in My List, however
+   * the pop-up was opened - so its row always has the arrows (the owner's
+   * rule). Add puts it there; closing or opening another show ends it.
+   */
+  $: placingId = openEntry ? openShow.id : null;
+  $: openRank = openShow ? (() => {
+    const i = sidebarList.findIndex((a: any) => a.id === openShow.id);
+    return i >= 0 ? i + 1 : null;
+  })() : null;
+
+  /**
+   * Up/Down move the show being placed while the pop-up is open - except while
+   * typing (the name box, the search) and while focus is in the trailer, where
+   * the keys belong to what has focus.
+   */
+  function handlePlacingKey(e: KeyboardEvent) {
+    if (rankExpanded && e.key === 'Escape' && !document.fullscreenElement) {
+      collapseRanking();
+      return;
+    }
+    if (placingId == null) return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const el = document.activeElement as HTMLElement | null;
+    if (el && (el.closest('input, textarea, select, [contenteditable]') || el.tagName === 'IFRAME')) return;
+    e.preventDefault();
+    sidebarRef?.nudge(e.key === 'ArrowUp' ? -1 : 1);
+  }
+
+  /**
+   * The pop-up's show into My List with the name typed for it - by Add, Enter,
+   * or a click on a My List row (click-to-add, which the name box knows
+   * nothing about).
+   */
+  function addOpenShow(at: number | 'TOP' | 'BOTTOM') {
+    if (!openShow || !sidebarRef) return;
+    sidebarRef.addShow(openShow, at, popupRef?.typedName());
+  }
+
+  function addFromPopup() {
+    if (!openShow) return;
+    addOpenShow($options.addToListAt);
+    // On a phone the sheet covers My List, so Add brings the list over it with
+    // the show already being placed - as Randomize's Rank it does.
+    if (viewportWidth < 640) {
+      pausedByAdd = popupRef?.pauseTrailer() ?? false;
+      drawerWasCollapsed = sidebarCollapsed;
+      sidebarCollapsed = false;
+      overShow = true;
+    }
+  }
+
+  /** My List opened over the phone sheet by Add (see `addFromPopup`). */
+  let overShow = false;
+  let pausedByAdd = false;
+  let drawerWasCollapsed = true;
+
+  /** Back to the show: the list goes back to however the viewer left it, and nothing is saved as their choice. */
+  function closeDrawerOverShow(resume: boolean) {
+    if (!overShow) return;
+    overShow = false;
+    sidebarCollapsed = drawerWasCollapsed;
+    if (resume && pausedByAdd) popupRef?.resumeTrailer();
+    pausedByAdd = false;
+  }
+  /** My List's Expand: the whole list over the grid area, beside the list itself. */
+  let rankExpanded = false;
+  /** Only what Expand paused is resumed by Collapse - never a trailer the viewer paused. */
+  let pausedByExpand = false;
+  let popupRef: any;
+
+  function openRanking() {
+    pausedByExpand = popupRef?.pauseTrailer() ?? false;
+    rankExpanded = true;
+  }
+
+  function collapseRanking() {
+    if (pausedByExpand) popupRef?.resumeTrailer();
+    dropRanking();
+  }
+
+  /** Shut the expanded ranking without resuming anything: another show is opening, or the season changed. */
+  function dropRanking() {
+    rankExpanded = false;
+    pausedByExpand = false;
+  }
+
+  /** The big view emits the new id order; entries it could not draw keep their place at the end, as in `mergeSidebarUpdate`. */
+  function applyExpandedOrder(ids: number[]) {
+    const byId = new Map(watchList.map((w) => [w.mediaId, w]));
+    const shown = new Set(ids);
+    watchList = [
+      ...ids.map((id) => byId.get(id)).filter(Boolean),
+      ...watchList.filter((w) => !shown.has(w.mediaId))
+    ];
+    queueListSave();
+  }
+
+  function viewFromRanking(show: any) {
+    if (show?.id === openShow?.id) collapseRanking();
+    else {
+      dropRanking();
+      openToName(show);
+    }
+  }
+  let sidebarWidth = 0;
+  let viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
+  // From sm up My List is a fixed column on the right; below it, a drawer.
+  $: listInset = $authToken && viewportWidth >= 640 ? sidebarWidth : 0;
+
   let sidebarRef: any;
+
+  // The five grid sections differ only in which shows they hold.
+  $: gridProps = {
+    hideSequels, hideInList, hideAdult, watchedIds, inListIds, otherUserRatedIds,
+    catchUpMode: catchUpMode && catchUpUser != null,
+    beforeListWrite: settleListSave
+  };
+  const onGridOpen = (e: CustomEvent) => openPopup(e.detail);
+  const onGridOpenName = (e: CustomEvent) => openToName(e.detail);
+  const onGridWatched = () => fetchList();
+  /** A card's own button added its show on the server; with Prompt rename on, it opens to be named. */
+  async function onGridAdded(e: CustomEvent) {
+    await fetchList();
+    if (autoRename) openToName(e.detail);
+  }
 
   // Resolved against Leftovers too: an entry added from that section is stored
   // in THIS season's list, and looking it up in `anime` alone made it invisible
@@ -457,7 +625,11 @@ let autoRename = false;
    */
   function mergeSidebarUpdate(current: any[], visible: any[]): any[] {
     const rendered = new Set(sidebarList.map((a: any) => a.id));
-    const kept = current.filter((w) => !rendered.has(w.mediaId));
+    // Never keep what `visible` already carries: `sidebarList` lags a show the
+    // sidebar has only just added, and a show sent twice is a PUT the server
+    // refuses.
+    const sent = new Set(visible.map((v) => v.mediaId));
+    const kept = current.filter((w) => !rendered.has(w.mediaId) && !sent.has(w.mediaId));
     return [...visible, ...kept];
   }
 
@@ -473,13 +645,18 @@ let autoRename = false;
    */
   let listError: 'load' | 'save' | null = null;
 
-  async function saveList() {
+  /**
+   * PUT a season's whole list - this season's unless `target` names another
+   * (a save still waiting when the season changed belongs to the old one).
+   */
+  async function saveList(target?: { season: Season; year: number; list: any[] }) {
     if (!$authToken) return;
-    if (!listLanded) {
+    if (!target && !listLanded) {
       console.warn("[Home] saveList skipped - this season's list has not loaded yet");
       return;
     }
-    const payload = watchList.map(({ mediaId, customName, watchedAt }) => ({ mediaId, customName, watchedAt }));
+    const t = target ?? { season, year, list: watchList };
+    const payload = t.list.map(({ mediaId, customName, watchedAt }) => ({ mediaId, customName, watchedAt }));
 
     try {
       // No retry: a PUT that timed out may still have landed, and the next
@@ -490,7 +667,7 @@ let autoRename = false;
           'Content-Type': 'application/json',
           Authorization: `Bearer ${$authToken}`
         },
-        body: JSON.stringify({ season, year, items: payload })
+        body: JSON.stringify({ season: t.season, year: t.year, items: payload })
       }, { timeoutMs: QUICK, retries: 0, label: 'save list' });
       if (res.status === 401) {
         // Expired/invalid token: clear auth so the UI reflects logged-out state.
@@ -507,6 +684,52 @@ let autoRename = false;
     }
   }
 
+
+  /**
+   * Save My List soon, once. The PUT is the whole season, so saving on every
+   * edit would turn a held arrow key or a quick double drag into a burst of
+   * them, against the per-IP `generalLimiter` the whole group shares.
+   * Debounced 400 ms and never two in flight: whatever is in `watchList` when
+   * the timer fires is what goes, so the latest order always wins.
+   */
+  const LIST_SAVE_DEBOUNCE_MS = 400;
+  let _listSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let _listSaving = false;
+  let _listSavePending = false;
+
+  function queueListSave(): void {
+    if (_listSaveTimer) clearTimeout(_listSaveTimer);
+    _listSaveTimer = setTimeout(flushListSave, LIST_SAVE_DEBOUNCE_MS);
+  }
+
+  async function flushListSave(): Promise<void> {
+    _listSaveTimer = null;
+    if (_listSaving) { _listSavePending = true; return; }
+    _listSaving = true;
+    try {
+      await saveList();
+    } finally {
+      _listSaving = false;
+      if (_listSavePending) {
+        _listSavePending = false;
+        flushListSave();
+      }
+    }
+  }
+
+  /**
+   * Send any waiting My List edit now and wait until no save is running. The
+   * grid's card buttons call this before they write: they PATCH, then re-read
+   * the list, and a save still waiting out its debounce would either be
+   * overwritten by that re-read or, built from the old list, delete their show.
+   */
+  async function settleListSave(): Promise<void> {
+    if (_listSaveTimer) {
+      clearTimeout(_listSaveTimer);
+      await flushListSave();
+    }
+    while (_listSaving) await new Promise((r) => setTimeout(r, 50));
+  }
 
   function prevSeasonYear(s: Season, y: number): { season: Season; year: number } {
     const order: Season[] = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
@@ -653,7 +876,18 @@ let autoRename = false;
   $: {
     const key = `${season}-${year}`;
     if (key !== lastSeasonYearKey) {
+      // An edit still waiting to save belongs to the season it was made in:
+      // send it there now, before the list below is reset for the new one.
+      if (_listSaveTimer && lastSeasonYearKey && listLanded) {
+        clearTimeout(_listSaveTimer);
+        _listSaveTimer = null;
+        const [oldSeason, oldYear] = lastSeasonYearKey.split('-');
+        saveList({ season: oldSeason as Season, year: Number(oldYear), list: watchList });
+      }
       lastSeasonYearKey = key;
+      // The open show is this season's; it must not stay open over the next.
+      closePopup();
+      dropRanking();
       // The previous season's list must not be shown - or saved - as this one's.
       watchList = [];
       listLanded = false;
@@ -664,11 +898,20 @@ let autoRename = false;
   }
 </script>
 
-<main class="box-border w-full sm:max-w-[calc(100vw-32rem)] 2cols:sm:max-w-[calc(100vw-40rem)] mx-0 sm:mx-auto px-0 sm:px-4 flex flex-col gap-4">
+<!-- Logged in, the grid stays centred and stops 1rem short of My List, with
+     a matching margin on the left (the owner's call: mirrored). The list's
+     width is measured because it varies with the window; a fixed reserve
+     left a gap beside it. Logged out there is no list to mirror. -->
+<main
+  class="box-border w-full mx-0 px-0 sm:px-4 flex flex-col gap-4
+    {$authToken ? '' : 'sm:max-w-[calc(100vw-32rem)] 2cols:sm:max-w-[calc(100vw-40rem)] sm:mx-auto'}"
+  style:padding-left={listInset ? `${listInset + 16}px` : null}
+  style:padding-right={listInset ? `${listInset + 16}px` : null}
+>
   <!-- Main content column -->
   <div class="flex-1 flex flex-col min-w-0">
     <!-- Season / Year selector + countdown -->
-    <div class="flex items-end flex-wrap gap-3 mb-2">
+    <div class="flex items-end flex-wrap gap-3">
       <SeasonSelect
         bind:season
         bind:year
@@ -689,16 +932,41 @@ let autoRename = false;
           {daysUntilNext} day{daysUntilNext === 1 ? '' : 's'} until {nextSeasonLabel}
         </span>
       {/if}
+      <!-- My List's settings, on this row rather than in the list's header,
+           which they crowded (the owner's call). Both are per user: Prompt
+           rename in this page's prefs, Add new shows to on the account. -->
+      {#if $authToken}
+        <div class="ml-auto flex items-center flex-wrap gap-x-4 gap-y-1 text-sm" data-list-settings>
+          <label class="flex items-center gap-2 select-none cursor-pointer whitespace-nowrap">
+            <input type="checkbox" class="checkbox checkbox-sm" bind:checked={autoRename} />
+            Prompt rename when adding
+          </label>
+          <div class="flex items-center gap-2" data-add-at-group>
+            <span id="add-at-label" class="whitespace-nowrap">Add new shows to</span>
+            <div class="join" role="group" aria-labelledby="add-at-label">
+              {#each [['TOP', 'Top'], ['BOTTOM', 'Bottom']] as [value, label]}
+                <button
+                  type="button"
+                  class="join-item btn btn-xs {$options.addToListAt === value ? 'btn-primary' : 'btn-outline'}"
+                  aria-pressed={$options.addToListAt === value}
+                  data-add-at={value}
+                  on:click={() => ($options.addToListAt = value === 'TOP' ? 'TOP' : 'BOTTOM')}
+                >{label}</button>
+              {/each}
+            </div>
+          </div>
+        </div>
+      {/if}
     </div>
   {#if $authToken && listError === 'load'}
-    <div class="alert alert-warning" data-list-load-error>
+    <div class="alert alert-warning mt-2" data-list-load-error>
       <span>Couldn't load My List for {season} {year}, so changes to it are paused.</span>
       <button class="btn btn-sm" on:click={fetchList}>Retry</button>
     </div>
   {:else if $authToken && listError === 'save'}
-    <div class="alert alert-warning" data-list-save-error>
+    <div class="alert alert-warning mt-2" data-list-save-error>
       <span>Your last change to My List wasn't saved.</span>
-      <button class="btn btn-sm" on:click={saveList}>Try again</button>
+      <button class="btn btn-sm" on:click={() => saveList()}>Try again</button>
     </div>
   {/if}
   {#if loadingMain}
@@ -712,43 +980,12 @@ let autoRename = false;
   {:else}
   {#if tvAnimeFiltered.length}
       <h2 class="text-2xl font-bold mt-8 mb-4">TV</h2>
-      <AnimeGrid
-        anime={tvAnimeFiltered}
-        {hideSequels}
-        {hideInList}
-        {hideAdult}
-        {prefetchedSubs}
-        {prefetchComplete}
-        {watchedIds}
-        {inListIds}
-        {autoRename}
-        catchUpMode={catchUpMode && catchUpUser != null}
-        {otherUserRatedIds}
-        on:watched={() => fetchList()}
-        on:added={async (e) => {
-          await fetchList();
-          sidebarRef?.promptRenameFor(e.detail);
-        }}
-      />
+      <AnimeGrid anime={tvAnimeFiltered} {...gridProps} on:open={onGridOpen} on:openname={onGridOpenName} on:watched={onGridWatched} on:added={onGridAdded} />
     {/if}
 
     {#if tvShortsFiltered.length}
       <h2 class="text-2xl font-bold mt-8 mb-4">TV Short</h2>
-      <AnimeGrid
-        anime={tvShortsFiltered}
-        {hideSequels}
-        {hideInList}
-        {hideAdult}
-        {prefetchedSubs}
-        {prefetchComplete}
-        {watchedIds}
-        {inListIds}
-        {autoRename}
-        catchUpMode={catchUpMode && catchUpUser != null}
-        {otherUserRatedIds}
-        on:watched={() => fetchList()}
-        on:added={async (e) => { await fetchList(); sidebarRef?.promptRenameFor(e.detail); }}
-      />
+      <AnimeGrid anime={tvShortsFiltered} {...gridProps} on:open={onGridOpen} on:openname={onGridOpenName} on:watched={onGridWatched} on:added={onGridAdded} />
     {/if}
 
   {/if}
@@ -763,60 +1000,18 @@ let autoRename = false;
     </div>
   {:else if leftoversFiltered.length}
       <h2 class="text-2xl font-bold mt-8 mb-4">Leftovers</h2>
-      <AnimeGrid
-        anime={leftoversFiltered}
-        {hideSequels}
-        {hideInList}
-        {hideAdult}
-        {prefetchedSubs}
-        {prefetchComplete}
-        {watchedIds}
-        {inListIds}
-        {autoRename}
-        catchUpMode={catchUpMode && catchUpUser != null}
-        {otherUserRatedIds}
-        on:watched={() => fetchList()}
-        on:added={async (e) => { await fetchList(); sidebarRef?.promptRenameFor(e.detail); }}
-      />
+      <AnimeGrid anime={leftoversFiltered} {...gridProps} on:open={onGridOpen} on:openname={onGridOpenName} on:watched={onGridWatched} on:added={onGridAdded} />
     {/if}
 
   {#if !loadingMain && !errorMain}
     {#if ovaOnaSpecialFiltered.length}
       <h2 class="text-2xl font-bold mt-8 mb-4">OVA / ONA / Special</h2>
-      <AnimeGrid
-        anime={ovaOnaSpecialFiltered}
-        {hideSequels}
-        {hideInList}
-        {hideAdult}
-        {prefetchedSubs}
-        {prefetchComplete}
-        {watchedIds}
-        {inListIds}
-        {autoRename}
-        catchUpMode={catchUpMode && catchUpUser != null}
-        {otherUserRatedIds}
-        on:watched={() => fetchList()}
-        on:added={async (e) => { await fetchList(); sidebarRef?.promptRenameFor(e.detail); }}
-      />
+      <AnimeGrid anime={ovaOnaSpecialFiltered} {...gridProps} on:open={onGridOpen} on:openname={onGridOpenName} on:watched={onGridWatched} on:added={onGridAdded} />
     {/if}
 
     {#if moviesFiltered.length}
       <h2 class="text-2xl font-bold mt-8 mb-4">Movies</h2>
-      <AnimeGrid
-        anime={moviesFiltered}
-        {hideSequels}
-        {hideInList}
-        {hideAdult}
-        {prefetchedSubs}
-        {prefetchComplete}
-        {watchedIds}
-        {inListIds}
-        {autoRename}
-        catchUpMode={catchUpMode && catchUpUser != null}
-        {otherUserRatedIds}
-        on:watched={() => fetchList()}
-        on:added={async (e) => { await fetchList(); sidebarRef?.promptRenameFor(e.detail); }}
-      />
+      <AnimeGrid anime={moviesFiltered} {...gridProps} on:open={onGridOpen} on:openname={onGridOpenName} on:watched={onGridWatched} on:added={onGridAdded} />
     {/if}
 
     <!-- Every section above is gated on `.length`, so a search matching nothing
@@ -842,13 +1037,63 @@ let autoRename = false;
       season={season}
       year={year}
       user={$userName}
-      bind:autoRename
       bind:collapsed={sidebarCollapsed}
       on:collapse={(e) => onSidebarCollapse(e.detail)}
+      bind:width={sidebarWidth}
+      raised={openShow != null || rankExpanded}
+      {openShow}
+      {placingId}
+      on:addat={(e) => addOpenShow(e.detail)}
+      on:expand={openRanking}
+      on:added={(e) => { if (autoRename) openToName(e.detail); }}
+      on:name={(e) => openToName(e.detail)}
+      {overShow}
+      on:closedrawer={() => closeDrawerOverShow(true)}
       on:update={(e) => {
         watchList = mergeSidebarUpdate(watchList, e.detail);
-        saveList();
+        queueListSave();
       }}
     />
   {/if}
 </main>
+
+<ShowPopup
+  bind:this={popupRef}
+  covered={rankExpanded}
+  forNaming={popupForNaming}
+  show={openShow}
+  loggedIn={$authToken != null && listLanded}
+  rightInset={listInset}
+  {prefetchedSubs}
+  {prefetchComplete}
+  inList={openEntry != null}
+  customName={openEntry?.customName ?? null}
+  rank={openRank}
+  on:close={closePopup}
+  on:add={addFromPopup}
+  on:remove={removeOpenShow}
+  on:rename={(e) => { if (openShow) sidebarRef?.setName(openShow.id, e.detail.name); }}
+/>
+{#if rankExpanded && $authToken}
+  <!-- Above the pop-up, beside My List: the list stays live, and placing
+       arrows in either place move the same show. The dim covers the whole
+       page, header included, and My List is raised above it - as the
+       pop-up's: one that stopped at the list's edge left the header above it
+       bright (or half as dim, over a show). -->
+  <div class="hidden lg:block fixed top-0 bottom-0 left-0 z-[46] p-4" style="right: {sidebarWidth}px;">
+    <div class="fixed inset-0 bg-black/70" data-rank-dim></div>
+    <div class="relative h-full">
+    <RankingExpanded
+      list={sidebarList}
+      {placingId}
+      videoPaused={pausedByExpand}
+      viewKey="homeRankView"
+      showSpinNext={false}
+      on:update={(e) => applyExpandedOrder(e.detail)}
+      on:collapse={collapseRanking}
+      on:view={(e) => viewFromRanking(e.detail)}
+    />
+    </div>
+  </div>
+{/if}
+<svelte:window bind:innerWidth={viewportWidth} on:keydown={handlePlacingKey} />

@@ -39,6 +39,8 @@ export interface Options {
   hideFromCompare: boolean;
   nicknameUserSel: string[];
   addWatchedTo: AddWatchedPosition;
+  /** Where Home's show pop-up adds a new show to My List. */
+  addToListAt: AddWatchedPosition;
   subtitlePrefs: SubtitlePrefs;
 }
 
@@ -50,6 +52,7 @@ const defaultOptions: Options = {
   hideFromCompare: false,
   nicknameUserSel: [],
   addWatchedTo: 'BOTTOM',
+  addToListAt: 'BOTTOM',
   subtitlePrefs: { ...DEFAULT_SUBTITLE_PREFS },
 };
 

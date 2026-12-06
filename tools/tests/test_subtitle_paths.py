@@ -177,7 +177,7 @@ def test_b_youtube_cc(page):
     assert not page.evaluate("!!document.fullscreenElement"), "still fullscreen after the exit button"
     assert page.locator('iframe[src*="youtube"]').count() == 1, "leaving fullscreen closed the modal"
     print(f"{p} PASS - iframe configured, no overlay, fullscreen works", flush=True)
-    page.locator('.fixed.inset-0.bg-black\\/80').click(position={"x": 5, "y": 5})
+    page.locator('button[aria-label="Close trailer"]').click()
     page.wait_for_timeout(1500)
 
 
@@ -248,7 +248,7 @@ def test_d_cc_toggle(page, backend: str):
     assert r.json().get("subtitlesDisabled") is True, "subtitlesDisabled not persisted"
 
     print(f"{p} step 3/5: closing modal", flush=True)
-    page.locator('.fixed.inset-0.bg-black\\/80').click(position={"x": 5, "y": 5})
+    page.locator('button[aria-label="Close trailer"]').click()
     page.wait_for_timeout(1500)
     print(f"{p} step 4/5: reopening - overlay should still be hidden", flush=True)
     click_trailer(page, VIDEO_WHISPER)

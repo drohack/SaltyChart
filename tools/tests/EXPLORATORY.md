@@ -188,8 +188,8 @@ it is open, so try each of them with a show open, and with an episode
 playing). Hide a show, then Hide All / Show All / Hide Not in Library, checking
 the wheel matches the visible list after each. **There is no nickname control in
 the pane** - its controls are X, Watch, HIDE SERIES (UNWATCHED), SPIN AGAIN and
-RANK IT; nicknames are set from Home's sidebar by **double-clicking** a row
-(single and right click do nothing). Rank it keeps the pane open and starts
+RANK IT; nicknames are set from Home's sidebar by **double-clicking** a row, which
+opens Home's show pop-up on its name box (single and right click do nothing). Rank it keeps the pane open and starts
 placing the show in the Watched rail (arrows, or click the show it beats);
 Expand ranking shows the whole list - drag, the arrows and the "put it last"
 space, in both Posters and List. Double-click a wheel slice. Every control in
@@ -400,8 +400,9 @@ guest saw the Admin tab bar above the "only available to the site admin" notice.
 named as 1 h when the backend's is 6 h.
 
 **Recorded and deliberately not changed** (a decision, not an oversight): the
-rename/remove modal is reachable only by **double-clicking** a sidebar row, with
-no affordance; submit buttons are not disabled in flight, so a triple-click sent
+rename (and Remove from My List) is reachable only by **double-clicking** a
+sidebar row, which opens the show pop-up, with no affordance beyond the help
+tip; submit buttons are not disabled in flight, so a triple-click sent
 3 `POST /auth/login`; cross-tab logout does not stop the other tab's writes
 (stateless JWT, no revocation). On tap targets: the measurement sampled the
 20x20 `<input>`, but each is wrapped in its `<label>`, so the real target is
@@ -451,7 +452,7 @@ What each fix was:
 | # | fix |
 |---|---|
 | unaired lookups | Originally an `isUnaired()` gate in `stores/jellyfin.ts` answered unaired entries `{available:false, notAired:true}` with no request. Superseded 2026-10-10: that gate is gone, unaired shows ARE asked (a file can land before the premiere), the server adds `notAired` to a "no" (`isUnaired` in `backend/src/lib/entryStatus.ts`), the pop-up still says "Not aired yet", and both hide buttons hide one with no file |
-| Escape / close | `<svelte:window on:keydown>` in `AnimeGridTranslate` + `Escape` added to Randomize's existing window handler; a real X button on the trailer modal |
+| Escape / close | `<svelte:window on:keydown>` (in `ShowPopup`) + `Escape` added to Randomize's existing window handler; a real X button on the pop-up |
 | check-batch | `Home.svelte` chunks at 100 and merges, staleness guard covering the whole set |
 | Server busy | transient chip beside the CC toggle, auto-clears after 6 s, never gates playback |
 | phone sidebar | `collapsed` is a bound prop defaulting to collapsed below `sm`, persisted in `prefs-<user>`; toggle tabs given 44 px targets. **Pass 2 found a third door onto the same bug** and it is fixed differently: `sidebarChoiceMade` used to be *inferred* by diffing the value in a reactive block that runs before `loadPrefs`, so a stored value disagreeing with the width default made the inference wrong and a dismissal was never persisted. It is recorded at the click now (`on:collapse`), which removes the ordering dependency instead of reshuffling it |
@@ -578,8 +579,8 @@ several of these failed on my speed, not the app):
   1280x720 to **854x480** and resumed at 28.4 s. Three `playback/stop` calls for
   two rebuilds plus the close - exactly the documented behaviour. No console
   errors throughout.
-- **Rename-on-add** - "Set Custom Name" modal, Enter submits, persists as
-  `customName` and shows in the sidebar after a reload.
+- **Rename-on-add** - was the "Set Custom Name" modal; it is now the show
+  pop-up's name box (flows 58 and 59), which persists as `customName`.
 
 Nothing on the original list is now untested.
 

@@ -4,9 +4,10 @@
   import { moveIndex, nudgeTarget } from '../lib/rankPlacement';
 
   /**
-   * The expanded ranking - the whole Watched list at once, opened from
-   * the rail's "Expand ranking" once you are done watching. Two views over the
-   * same list (Posters / List, remembered per browser). Placing the show you
+   * The expanded ranking - the whole list at once: Randomize's Watched list
+   * (the rail's "Expand ranking") and Home's My List (its own "Expand
+   * ranking"). Two views over the same list (Posters / List, remembered per
+   * browser). Placing the show you
    * just ranked works exactly as in the rail (click a show to put it ahead of
    * that one, or the arrows); any show can be dragged to a new place. Every
    * change is emitted as the new id order - the parent saves it the same way it
@@ -16,15 +17,18 @@
   export let placingId: number | null = null;
   export let spinNextArmed = true;
   export let videoPaused = false;
+  /** Each page remembers its own view: Home's My List and Randomize's Watched list are different lists. */
+  export let viewKey = 'randomizeRankView';
+  /** Spin next belongs to the wheel; Home has no wheel. */
+  export let showSpinNext = true;
   const dispatch = createEventDispatcher();
 
-  const VIEW_KEY = 'randomizeRankView';
   let view: 'list' | 'posters' = (() => {
-    try { return localStorage.getItem(VIEW_KEY) === 'posters' ? 'posters' : 'list'; } catch { return 'list'; }
+    try { return localStorage.getItem(viewKey) === 'posters' ? 'posters' : 'list'; } catch { return 'list'; }
   })();
   function setView(v: 'list' | 'posters') {
     view = v;
-    try { localStorage.setItem(VIEW_KEY, v); } catch { /* a layout preference; fine to lose */ }
+    try { localStorage.setItem(viewKey, v); } catch { /* a layout preference; fine to lose */ }
   }
 
   function title(item: any): string {
@@ -231,7 +235,7 @@
     {/if}
     {#if videoPaused}<span class="text-xs opacity-60 shrink-0">video paused</span>{/if}
     <button type="button" class="btn btn-outline shrink-0" data-rank-collapse on:click={() => dispatch('collapse')}>Collapse</button>
-    {#if placingIdx !== -1}
+    {#if showSpinNext && placingIdx !== -1}
       <button type="button" class="btn btn-primary min-w-[8.5rem] shrink-0" data-rank-spin-next
         class:btn-disabled={!spinNextArmed} on:click={() => dispatch('spinnext')}>Spin next</button>
     {/if}

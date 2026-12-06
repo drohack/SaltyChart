@@ -23,6 +23,13 @@ hide-from-Compare. (Not the nickname picker - that is Randomize's own panel.)
 
 ### Home: season toolbar and grid
 
+**Home's width.** Logged in, from `sm` up, the grid is centred with a margin
+each side of My List's measured width plus 1rem (`listInset`), so it stops
+1rem short of the list and the left margin mirrors it (the owner's call). A
+fixed `calc(100vw - 40rem)` reserve left a 32-56px gap beside the list, since
+the list's width follows the window. Logged out there is no list, and the
+fixed cap stays. Flow 57 step 2.
+
 **Season toolbar** (`SeasonSelect.svelte`): search box (client-side fuzzy),
 Hide 18+, Hide sequels, Hide in "My List".
 
@@ -45,6 +52,110 @@ Leftovers show from the server. Flow 44 pins all three. **A list that fails to
 load or save says so** (`data-list-load-error` + Retry, `data-list-save-error`):
 an unloaded list looks empty and every edit to it is skipped, which used to
 happen with only a console line. Flow 45.
+
+**The show pop-up** (`ShowPopup.svelte`, mounted once by Home; flows 51-59)
+is where a logged-in viewer reads, watches, names and places a show. **It
+acts the same however it is opened** (the owner's rule): the open show, when
+it is in My List, is always being placed (`placingId` follows `openEntry`),
+and every way in puts the cursor in the name box with its name selected and
+the trailer waiting (`openToName`) - except a card's trailer thumbnail, the
+one way in that plays the trailer (`openPopup`, the autoplay option). The
+cover, a My List row, the expanded ranking and a show just added all go
+through `openToName`. A trailer opened waiting asks for its translation only
+when first played (`TrailerPlayer`'s `autoplay === false`): a show opened to
+be named is often never watched, and an uncached translation is a YouTube
+download and a Whisper run. **The grid stays home base and there is no
+"Next show"** (the owner's call): the group decides from the grid whether a
+prequel, spin-off or remake counts, and stepping show to show made every show
+feel mandatory. With Hide in My List on, an added card leaves the grid, so the
+next one is already at the top.
+- The panel fills the area left of My List (`rightInset`, the sidebar's
+  width), and **My List stays live beside it**: the dim covers the whole page,
+  header included, and `raised` lifts the sidebar above it, so the list looks
+  as it does without the pop-up. A dim that stopped at the list's edge left a
+  bright full-height column through the header (flow 57).
+  Trailer (`TrailerPlayer.svelte`), description, other users' nicknames (the
+  same `nicknameSelected` picks as Randomize; not even requested when those
+  name nobody but you), and "Your name for it" + Add.
+  X, Escape, a click on the dimmed grid or a season change closes it.
+- **Add mirrors Randomize's Rank it**: the show goes to the Top or Bottom of
+  My List per "Add new shows to" (the account's `addToListAt`, default Bottom)
+  and stays highlighted while it is placed (`placingId`): the row's arrows,
+  Up/Down keys (not while typing or in the trailer), click the show it beats,
+  or Put it last. **Click-to-add**: while the open show is not in the list, a
+  click on a row adds it above that row, and the space under the last row adds
+  it last. That target stands in for the list's bottom padding (`showLast`), so
+  the blank under the last show is the same 32px with the pop-up open or shut,
+  and the list's scroll area runs to the box's right edge so its scrollbar
+  meets the page's (flow 56). Placing ends when the pop-up closes, another show
+  opens, or the show leaves My List.
+- **The typed name goes in with the show**, whichever way it goes in (Add,
+  Enter, click-to-add): `addOpenShow` hands `typedName()` to the sidebar's
+  `addShow`, so the add and the name are one save. For a listed show, typing
+  renames it in My List as you type (the owner's call: Enter or a click away
+  was clunky), while the pop-up's title stays the show's own - your name is in
+  the box. Emptying the box puts the series name back (`seedNames` runs only on
+  a new `list`; re-run on every name change it copied the cleared name back).
+  The placed row is kept in view as it moves - the list's scroll restore runs
+  first in the same `afterUpdate`, or it undid every such scroll.
+- **Prompt rename when adding** applies to the card's "watched trailer" button
+  and to drag-and-drop: both always report the add (`added`), and Home opens
+  the new show to be named only when the option is on - name box focused,
+  trailer waiting, already being placed with its arrows, as after Add (the
+  owner's call: the old rename dialog had none of the pop-up's layout).
+  Flow 58.
+- **Renaming a My List show is the pop-up too**: double-click a row (or Enter
+  on its title) opens that show on the name box with its name selected to type
+  over (`name` -> `openToName`). **Remove from My List** is a button in the
+  pop-up's foot beside Placed #n; there is no separate rename dialog (the
+  owner's call). A row click that would place or add waits out the
+  double-click time (`DOUBLE_CLICK_MS`), so a double-click opens the other show
+  without first moving the placed one. Flow 59.
+- **My List edits save through `queueListSave`**: debounced 400 ms, one at a
+  time, and a pending edit is flushed to its own season on a season change. A
+  held arrow sends one PUT, not one per press. **The grid's card buttons wait
+  for it** (`beforeListWrite` -> `settleListSave`): they PATCH and then re-read
+  the list, which overwrote a move still waiting to save. `mergeSidebarUpdate`
+  never keeps an id the update already carries: a show sent twice is a PUT the
+  server refuses.
+- Rows with a custom name are tinted `secondary`, not `primary`: purple is
+  the placing highlight, as on Randomize's rail, and the two were confused.
+- **My List's settings live on the countdown row, right-aligned**
+  (`data-list-settings`: Prompt rename when adding and Add new shows to),
+  logged in only - in the list's header they crowded it (the owner's call).
+  While a show is open they are under the dim: close it to change them.
+  Prompt rename is saved in Home's per-user prefs, Add new shows to on the
+  account. The help tip and share stay on the title line, and "My List" +
+  Expand ranking get their own full-width line, so Expand reaches the right
+  edge. "My List" never wraps (`whitespace-nowrap`): the share image copies
+  each element's width and draws text a little wider, so a label allowed to
+  wrap does, over the first row (flow 13). The list's placing and
+  click-to-add hints are small grey reminder text (`text-xs`): purple was hard
+  to read. From `sm` up the list starts where the header ends (68px at every
+  width measured).
+- **Expand ranking** (beside "My List", the same button as Randomize's rail,
+  `lg` and up) opens `RankingExpanded.svelte` beside the list, over the pop-up
+  (`homeRankView` in `localStorage`, no Spin next). Its dim covers the whole
+  page and My List is raised above it, as for the pop-up (flow 54). It pauses
+  the trailer and Collapse resumes only what it paused. Escape closes only the
+  ranking: the pop-up's own Escape stands down while it is `covered`.
+- **Below `sm` the pop-up is a full-screen sheet**: title row pinned, then
+  video, name and Add, description, nicknames, scrolling as one. Add pauses the
+  trailer and opens My List **over** the sheet (`overShow`) with the show being
+  placed; the list's hide tab goes back to the show, resumes what Add paused,
+  and puts the list back as it was - it is not saved as the viewer's choice.
+- Video and description sit side by side from a 56rem panel (a container
+  query: the panel is the window less My List), the description a quarter of
+  the width so the trailer gets the rest; narrower, the description is a short
+  strip under the video so Add stays on screen.
+- **The poster tops the description column** (the top third, the owner's
+  call; in the narrow strip and on a phone it sits at the text's left), and the
+  nicknames and description scroll on their own under it
+  (`data-popup-side-text`). No trailer, no side poster: the video box already
+  shows the cover. The description is `text-base` (16px) at every width, a
+  size up from the grid's, because the page is often cast to a TV; sizes that
+  grew with the window read as too big (the owner's call). There is no Tailwind
+  typography plugin, so `prose` classes size nothing here.
 
 ### Randomize
 
@@ -262,7 +373,7 @@ happen with only a console line. Flow 45.
 
 ### The trailer player
 
-**The trailer player** (the modal in `AnimeGridTranslate.svelte`) - a YouTube
+**The trailer player** (`TrailerPlayer.svelte`, hosted by `ShowPopup.svelte`) - a YouTube
 iframe with our subtitle overlay and CC controls as siblings. Rules, each
 from a bug that shipped:
 
@@ -276,8 +387,8 @@ from a bug that shipped:
   own gesture takes the iframe anyway, the cue row is promoted into the top
   layer with `popover` and follows it. The full argument, and the two earlier
   approaches that were wrong, are the `-- Fullscreen --` comment in
-  `AnimeGridTranslate.svelte`. Escape checks `document.fullscreenElement` before
-  closing the modal, or leaving fullscreen also takes the trailer away.
+  `TrailerPlayer.svelte`. Escape (`ShowPopup.svelte`) checks
+  `document.fullscreenElement` before closing the pop-up, or leaving fullscreen also takes the trailer away.
 - **The control cluster is always mounted; only the SUBTITLE controls inside
   it are gated, on `hasEnglishSubs`.** It was gated on `translationLoading ||
   translating || translationError`, which made it *unmount itself*: a failed
@@ -401,8 +512,8 @@ options: `skipButtons` +/-10s, `enableSmoothSeeking`, `experimentalSvgIcons`,
 - Unified controls: season/year row, then `{yourName}:` + pre/post on the
   left, `2nd user:` + combobox + pre/post on the right. Default sort is
   `rankA` (your ranking), not `diff`. Desktop caps content at the same
-  `calc(100vw - 40rem)` 2cols cap as Home (an older note here claimed 50rem -
-  the code says otherwise); heatmap legend + Share-as-image are desktop-only.
+  `calc(100vw - 40rem)` 2cols cap as logged-out Home; heatmap legend +
+  Share-as-image are desktop-only.
   Pre/post-watch order is toggleable per user independently.
 
 ### Accounts: /admin/users, Options Account, reset

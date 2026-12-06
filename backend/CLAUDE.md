@@ -730,7 +730,7 @@ overlay; the last two tell the local script whether to re-translate. Dismiss
 state comes from the CC toggle and persists for all users.
 
 YouTube caption control is three paths in `openModal`
-(`AnimeGridTranslate.svelte`, commented there), fed by `Home.svelte` firing
+(`TrailerPlayer.svelte`, commented there), fed by `Home.svelte` firing
 `check-batch` right after the anime list loads (~5 ms, DB-only): a confirmed
 English video opens on YouTube CC and never translates; any other opens with
 Japanese CC suppressed and translation started, while `/check` re-fires and
@@ -1586,7 +1586,10 @@ Tables / columns:
   clears these rows explicitly instead.
 - `Settings` - per-user record storing theme, title language, autoplay,
   hide-from-compare, JSON columns `nicknameUserSel` and `subtitlePrefs`,
-  and `addWatchedTo`.
+  `addWatchedTo` (where Randomize's Rank it puts a show in the Watched
+  ranking) and `addToListAt` (where Home's show pop-up adds a show to My List).
+  Both are `TOP`/`BOTTOM` and kept apart on purpose: they order two different
+  lists.
 - `WatchList.userId` - foreign key `ON DELETE RESTRICT ON UPDATE CASCADE`, the
   same on every deployment: the long-lived databases got it from the original
   Prisma migration, and the raw SQL said `CASCADE` until 2026-10-13, so a fresh

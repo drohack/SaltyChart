@@ -1,5 +1,5 @@
 """
-Pre-deploy smoke test: frontend UI interactions - 50 flows.
+Pre-deploy smoke test: frontend UI interactions - 59 flows.
 
 Beyond `test_frontend_smoke.py` (which only checks pages render), this tests
 that clicking buttons triggers the right behavior - and that every failure
@@ -179,6 +179,45 @@ leaving the lists usable beside an open show, or a control nothing else used:
   order and nicknames plus a ticked account's extras, leaves an unticked one
   out, and never overwrites a list made in another tab after it opened.
 
+Home's show pop-up (51 on), where a show is watched, named and placed in one
+place while the grid stays the page you return to:
+- the pop-up stops at My List (51): at 1366x768 its right edge is My List's
+  left edge and a click on a list row lands on the list. Then two quick
+  reorders send ONE `PUT /api/list` carrying the final order - each edit used
+  to PUT at once, and a held arrow key would outrun production's 120/min.
+- Add and name (52): with Hide in My List on, Add removes the card, and the
+  pop-up must keep showing the show (it holds its own copy). The typed name
+  rides in the same PUT; a Leftovers show added from the pop-up survives a
+  later rename; a season change with the pop-up open closes it and saves
+  nothing into the new season.
+- placing (53): "Add new shows to: Top" is saved to the account and Add
+  obeys it; the show stays highlighted and the arrow keys, the arrow buttons
+  and "put it last" move it; an arrow key typed into the name box edits the
+  text instead; fifteen quick ArrowUps send at most three PUTs; and a click
+  on a row adds the pop-up's show in front of that row.
+- the expanded ranking on Home (54): My List's Expand opens flow 48's
+  component beside the list, stopping at it; a real mouse drag saves exactly
+  where it was dropped; Collapse closes it with My List in the new order.
+- the show pop-up on a phone (55): a full-screen sheet with the name box
+  and Add under the video and a title row that stays put; Add opens My List
+  over it with the show placing; hiding the list goes back to the show and
+  is not saved as the viewer's choice.
+- the pop-up against a thirty-show My List (56): Add and the arrows keep the
+  placed show in view, a name typed before click-to-add is saved with the
+  show, and double-clicking the open show's row selects its name.
+- the owner's walkthrough of the pop-up (57): My List's settings sit on the
+  countdown row and the list starts under the header, the header above My
+  List is dimmed too, click-to-add can put a show last, and typing in the name
+  box renames the show in My List as you type while the pop-up keeps its title.
+- adding with Prompt rename on (58): a drag into My List or "watched trailer"
+  opens the pop-up, not the old rename dialog, with the cursor in the name
+  box, the trailer waiting and the show being placed (its arrows move it and
+  the move saves); a card still opens it playing.
+- renaming a My List show (59): double-click or Enter on it opens the pop-up
+  with the name selected to type over, the trailer waiting and its arrows on;
+  a card's cover opens it on the name box too; while another
+  show is being placed nothing moves; Remove from My List is in the pop-up.
+
 Seeds from live season data - the old hardcoded mediaIds aged out of the
 season entirely, so every seeded list joined against zero shows and the
 looser assertions passed anyway.
@@ -201,9 +240,9 @@ import uuid
 from pathlib import Path
 
 import requests
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-TOTAL = 50
+TOTAL = 59
 # `stores/season.ts` restores the last selection from this key (1h TTL). The
 # pages open on the *look-ahead* season otherwise, which is not the one these
 # tests seed - and a list whose ids aren't in the displayed season renders
@@ -364,6 +403,47 @@ def drag_row(page, row_sel: str, src: int, dst: int, below: bool = True) -> None
         return true;
     }""", [row_sel, src, dst, below])
     assert moved, f"could not find rows {src}/{dst} for {row_sel}"
+
+
+def stub_translate(page):
+    """Answer every translate route a trailer open calls, and return the undo.
+
+    A pop-up flow opens trailers, and each open would otherwise ask the dev
+    backend for subtitles - which can download from YouTube, inside a budget
+    `tools/yt_guard.py` enforces. "No subtitles, nothing to translate" keeps the
+    player on its quiet path; flows about subtitles stub their own answers.
+    """
+    routes = [
+        ("**/api/translate/check-batch**", "application/json", "{}"),
+        ("**/api/translate/check?**", "application/json",
+         '{"hasEnglish": false, "subtitlesDisabled": true, "hasCachedSegments": false}'),
+        ("**/api/translate/stream**", "text/event-stream", 'data: {"done": true}\n\n'),
+    ]
+    # A factory, not a lambda with default arguments: Playwright passes the
+    # request as a second argument to any handler that can take one.
+    def answer(ctype: str, body: str):
+        return lambda route: route.fulfill(status=200, content_type=ctype, body=body)
+    for pattern, ctype, body in routes:
+        page.route(pattern, answer(ctype, body))
+
+    def undo():
+        for pattern, _, _ in routes:
+            page.unroute(pattern)
+    return undo
+
+
+def list_puts(page) -> tuple[list, callable]:
+    """Record every `PUT /api/list` body's items, in order; returns (sent, stop)."""
+    sent: list = []
+
+    def on_req(req):
+        if req.method == "PUT" and req.url.rstrip("/").endswith("/api/list"):
+            try:
+                sent.append(list((req.post_data_json or {}).get("items", [])))
+            except Exception:
+                pass
+    page.on("request", on_req)
+    return sent, lambda: page.remove_listener("request", on_req)
 
 
 def row_order(page, row_sel: str) -> list[int]:
@@ -738,7 +818,7 @@ def test_trailer_modal_escape(page, frontend: str):
     # received focus. If Escape is broken, this must go red.
     assert iframe_after == 0, (
         f"Escape did not close the trailer modal ({iframe_after} iframes still open). "
-        "Check the <svelte:window on:keydown> handler in AnimeGridTranslate.svelte."
+        "Check the <svelte:window on:keydown> handler in ShowPopup.svelte."
     )
 
     step(9, "step 4/4: reopening and closing with the close (X) button")
@@ -1036,6 +1116,11 @@ def test_share_as_image(page, backend: str, frontend: str, token: str):
     # silent failure when the off-screen clone is styled wrong.
     colours = page.evaluate(COUNT_COLOURS, src)
     assert colours > 1, "the shared image is one flat colour -- it rendered blank"
+    # The image library copies each element's measured width into the picture
+    # and draws its text slightly wider, so a short label that is allowed to
+    # wrap does wrap there: "My List" came out on two lines, over the first show.
+    wrap = page.evaluate("() => { const e = document.querySelector('[data-list-label]'); return e ? getComputedStyle(e).whiteSpace : null; }")
+    assert wrap == "nowrap", f"My List's label can wrap (white-space: {wrap}), and in the shared image it does"
     step(13, f"PASS -- {len(src) // 1024} KB JPEG, {colours} distinct colour buckets")
 
 
@@ -2305,6 +2390,1070 @@ def test_my_list_reorder(page, backend: str, frontend: str, token: str):
     step(30, f"PASS - {before} -> {expected}, persisted across a reload")
 
 
+def test_popup_leaves_my_list_usable(page, backend: str, frontend: str, token: str):
+    """The show pop-up covers the grid only, and My List saves are debounced.
+
+    The pop-up exists so a show can be watched, named and placed in one place:
+    if it covered My List, placing would mean closing it first, which is the
+    clunkiness it replaced. And My List's saves are a whole-season PUT, so a
+    burst of edits (arrows held down, a quick double drag) must coalesce into
+    one request - production allows 120/min per IP, shared by the group.
+    """
+    step(51, "step 1/4: seeding a three-item list and opening Home at 1366x768")
+    ids = season_ids(backend, 3)
+    seed_list(backend, token, ids)
+    size = page.viewport_size
+    undo = stub_translate(page)
+    try:
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.goto(frontend)
+        page.evaluate("t => localStorage.setItem('token', t)", token)
+        pin_season(page)
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_selector("[data-list-row]", timeout=15_000)
+
+        step(51, "step 2/4: opening a trailer - the pop-up must stop at My List")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        geo = page.evaluate("""() => {
+            const pop = document.querySelector('[data-show-popup]').getBoundingClientRect();
+            const aside = document.querySelector('aside').getBoundingClientRect();
+            const row = document.querySelector('[data-list-row]').getBoundingClientRect();
+            const hit = document.elementFromPoint(row.left + row.width / 2, row.top + row.height / 2);
+            return { popRight: pop.right, asideLeft: aside.left,
+                     rowHit: !!(hit && hit.closest('aside')) };
+        }""")
+        assert geo["popRight"] <= geo["asideLeft"] + 1, (
+            f"the pop-up covers My List: its right edge is {geo['popRight']}, "
+            f"My List starts at {geo['asideLeft']}")
+        assert geo["rowHit"], "a click on a My List row lands on the pop-up, not the list"
+
+        step(51, "step 3/4: closing it, then two quick reorders")
+        page.locator('button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+        sent, stop = list_puts(page)
+        try:
+            drag_row(page, "[data-list-row]", 0, 2, below=True)
+            page.wait_for_timeout(150)
+            drag_row(page, "[data-list-row]", 0, 2, below=True)
+            page.wait_for_timeout(1500)
+        finally:
+            stop()
+        final = row_order(page, "[data-list-row]")
+
+        step(51, "step 4/4: exactly one PUT, carrying the final order")
+        assert len(sent) == 1, (
+            f"two quick reorders sent exactly 1 PUT? no - {len(sent)} were sent: {sent}")
+        carried = [i["mediaId"] for i in sent[0]]
+        assert carried == final, f"the PUT carried {carried}, the screen shows {final}"
+    finally:
+        undo()
+        if size:
+            page.set_viewport_size(size)
+    step(51, f"PASS - the pop-up stops at My List, and two reorders sent one PUT {final}")
+
+
+def server_list(backend: str, token: str) -> list:
+    """This season's list as the server holds it - what a reload would show."""
+    r = requests.get(f"{backend}/api/list", timeout=15, headers={"Authorization": f"Bearer {token}"},
+                     params={"season": SEEDED_SEASON, "year": SEEDED_YEAR})
+    assert r.status_code == 200, f"reading the list failed: {r.status_code} {r.text[:120]}"
+    return r.json()
+
+
+def set_home_prefs(page, **prefs) -> str:
+    """Overwrite Home's per-user filter prefs; returns the old blob for restoring."""
+    return page.evaluate("""(p) => {
+        const k = 'prefs-' + localStorage.getItem('username');
+        const old = localStorage.getItem(k) || '';
+        const o = JSON.parse(old || '{}');
+        Object.assign(o, p);
+        localStorage.setItem(k, JSON.stringify(o));
+        return old;
+    }""", prefs)
+
+
+def restore_home_prefs(page, old: str) -> None:
+    page.evaluate("""(old) => {
+        const k = 'prefs-' + localStorage.getItem('username');
+        if (old) localStorage.setItem(k, old); else localStorage.removeItem(k);
+    }""", old)
+
+
+def click_season_button(page, name: str) -> None:
+    """Press a season button by its label (the dim does not stop a script)."""
+    page.evaluate("""(name) => {
+        const b = [...document.querySelectorAll('button')]
+          .find(x => (x.textContent || '').trim() === name);
+        if (b) b.click();
+    }""", name)
+
+
+def test_popup_add_and_name(page, backend: str, frontend: str, token: str):
+    """Name and add a show from the pop-up, the way the group goes through a season.
+
+    Hide in My List is on, so Add removes the card from the grid: the pop-up
+    must keep showing the show it holds. A show added from Leftovers must stay
+    on the list through a later edit (flow 44's invariant, by a new door). And
+    a season change with the pop-up open must close it without saving anything
+    into the new season.
+    """
+    step(52, "step 1/6: seeding two shows, Hide in My List on, opening Home")
+    ids = season_ids(backend, 2)
+    seed_list(backend, token, ids)
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False,
+                               catchUpMode=False)
+    undo = stub_translate(page)
+    sid = left_id = None
+    try:
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_selector("[data-list-row]", timeout=15_000)
+
+        step(52, "step 2/6: opening a trailer and adding it with a name")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        sid = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        page.fill("[data-popup-name]", "Popup Nick")
+        sent, stop = list_puts(page)
+        try:
+            page.click("[data-popup-add]")
+            page.wait_for_timeout(2000)
+        finally:
+            stop()
+
+        step(52, "step 3/6: the pop-up still shows it, placed last, name sent")
+        now = page.get_attribute("[data-show-popup]", "data-show-popup")
+        assert now == str(sid), (f"Add took the show away from the pop-up: it shows {now}, "
+                                 f"expected {sid} (the card left the grid; the pop-up must not)")
+        assert page.locator("[data-ranked-label]").is_visible(), "no 'Placed #n' label after Add"
+        order = row_order(page, "[data-list-row]")
+        assert order and order[-1] == sid, f"Add did not put {sid} at the bottom: My List is {order}"
+        assert sent, "Add sent no PUT /api/list"
+        item = next((i for i in sent[-1] if i["mediaId"] == sid), None)
+        assert item and item.get("customName") == "Popup Nick", (
+            f"the Add did not carry the typed name: the PUT sent {item}")
+
+        step(52, "step 4/6: after a reload the server still has it, named")
+        page.reload()
+        wait_for_grids(page)
+        held = {w["mediaId"]: w.get("customName") for w in server_list(backend, token)}
+        assert held.get(sid) == "Popup Nick", f"after a reload the server holds {held}"
+
+        step(52, "step 5/6: a Leftovers show added from the pop-up survives a later rename")
+        page.locator('h2:text-is("Leftovers") + div [data-open-show]').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        left_id = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        page.click("[data-popup-add]")
+        page.wait_for_timeout(1200)
+        page.locator('button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+        rename_in_popup(page, ids[0], "renamed by flow 52")
+        page.wait_for_timeout(1500)
+        page.reload()
+        wait_for_grids(page)
+        held = [w["mediaId"] for w in server_list(backend, token)]
+        assert left_id in held, f"the Leftovers show {left_id} added from the pop-up was lost: {held}"
+
+        step(52, "step 6/6: a season change with the pop-up open closes it, saving nothing there")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        seasons_put: list = []
+
+        def on_req(req):
+            if req.method == "PUT" and req.url.rstrip("/").endswith("/api/list"):
+                body = req.post_data_json or {}
+                seasons_put.append((body.get("season"), body.get("year")))
+        page.on("request", on_req)
+        try:
+            click_season_button(page, "Fall" if SEEDED_SEASON != "FALL" else "Winter")
+            page.wait_for_timeout(2000)
+        finally:
+            page.remove_listener("request", on_req)
+        assert page.locator("[data-show-popup]").count() == 0, (
+            "the pop-up stayed open over the next season after a season change")
+        wrong = [s for s in seasons_put if s != (SEEDED_SEASON, SEEDED_YEAR)]
+        assert not wrong, f"a season change saved My List into another season: {wrong}"
+    finally:
+        undo()
+        restore_home_prefs(page, old_prefs)
+        pin_season(page)
+    step(52, f"PASS - added {sid} named, kept Leftovers {left_id}, season change closed the pop-up")
+
+
+def test_popup_placing(page, backend: str, frontend: str, token: str):
+    """Place a show from the pop-up the way Randomize's Rank it does.
+
+    Add lands it at the chosen end and keeps it highlighted; the arrows (on
+    screen and on the keyboard) and "put it last" move it; a click on a row
+    while the pop-up's show is not yet listed adds it in front of that row.
+    Arrow keys typed into the name box must edit the text, not move the show,
+    and holding an arrow must not send a PUT per press.
+    """
+    step(53, "step 1/7: seeding four shows, Hide in My List on, opening Home")
+    ids = season_ids(backend, 4)
+    seed_list(backend, token, ids)
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False,
+                               catchUpMode=False)
+    undo = stub_translate(page)
+    rows = "[data-list-row]"
+    try:
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_selector(rows, timeout=15_000)
+
+        step(53, "step 2/7: Add new shows to: Top - saved to the account")
+        opts: list = []
+
+        def on_opts(req):
+            if req.method == "PUT" and req.url.rstrip("/").endswith("/api/options"):
+                opts.append((req.post_data_json or {}).get("addToListAt"))
+        page.on("request", on_opts)
+        try:
+            page.click('[data-add-at="TOP"]')
+            page.wait_for_timeout(1500)
+        finally:
+            page.remove_listener("request", on_opts)
+        assert "TOP" in opts, f"choosing Top sent no PUT /api/options carrying it: {opts}"
+
+        step(53, "step 3/7: Add lands it first, highlighted, then ArrowDown twice")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        sid = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        page.click("[data-popup-add]")
+        page.wait_for_timeout(600)
+        order = row_order(page, rows)
+        assert order[0] == sid, f"with Top chosen, Add put {sid} at {order.index(sid)}: {order}"
+        assert page.locator(f"[data-list-row='{sid}'][data-placing]").count() == 1, (
+            "the added show is not highlighted for placing")
+        page.click("[data-popup-title]")
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(600)
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(300)
+        order = row_order(page, rows)
+        assert order.index(sid) == 2, f"two ArrowDowns left {sid} at {order.index(sid)}: {order}"
+
+        step(53, "step 4/7: ArrowDown while typing in the name box edits text, not the list")
+        page.focus("[data-popup-name]")
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(300)
+        order = row_order(page, rows)
+        assert order.index(sid) == 2, (
+            f"an arrow key typed in the name box moved the show to {order.index(sid)}: {order}")
+
+        step(53, "step 5/7: Put it last, and the saved order matches the screen")
+        sent, stop = list_puts(page)
+        try:
+            page.click("[data-place-last]")
+            page.wait_for_timeout(1200)
+        finally:
+            stop()
+        order = row_order(page, rows)
+        assert order[-1] == sid, f"Put it last left {sid} at {order.index(sid)}: {order}"
+        assert sent and [i["mediaId"] for i in sent[-1]] == order, (
+            f"the last PUT carried {sent[-1] if sent else None}, the screen shows {order}")
+
+        step(53, "step 6/7: fifteen quick ArrowUps send a handful of PUTs, not fifteen")
+        page.click("[data-popup-title]")
+        sent, stop = list_puts(page)
+        try:
+            for _ in range(15):
+                page.keyboard.press("ArrowUp")
+            page.wait_for_timeout(1500)
+        finally:
+            stop()
+        order = row_order(page, rows)
+        assert order[0] == sid, f"fifteen ArrowUps left {sid} at {order.index(sid)}: {order}"
+        assert 1 <= len(sent) <= 3, f"fifteen quick ArrowUps sent {len(sent)} PUTs, expected 1 to 3"
+        assert [i["mediaId"] for i in sent[-1]] == order, "the last PUT is not the order on screen"
+
+        step(53, "step 7/7: click-to-add - a row click puts the open show in front of it")
+        page.locator('button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        other = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        assert other != sid, "the added show is still in the grid with Hide in My List on"
+        page.locator(rows).nth(1).click()
+        page.wait_for_timeout(600)
+        order = row_order(page, rows)
+        assert other in order and order.index(other) == 1, (
+            f"a click on the second row did not add {other} in front of it: {order}")
+        assert page.locator(f"[data-list-row='{other}'][data-placing]").count() == 1, (
+            "a show added by clicking a row is not highlighted for placing")
+    finally:
+        # The setting sits on the countdown row, under the pop-up's dim, so the
+        # show is closed first, as a person would have to.
+        if page.locator("[data-show-popup]").count():
+            page.click('[data-show-popup] button[aria-label="Close trailer"]')
+            page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+        if page.locator('[data-add-at="BOTTOM"]').count():
+            page.click('[data-add-at="BOTTOM"]')
+            page.wait_for_timeout(1200)
+        undo()
+        restore_home_prefs(page, old_prefs)
+    step(53, f"PASS - Top, arrows, name box, put last, 15 arrows -> {len(sent)} PUT(s), click-to-add")
+
+
+# What is on top above My List (the header's Logout link) and on My List's first
+# row while the expanded ranking is open: the ranking's own dim must cover the
+# first, as the pop-up's does, and the list must stay above it.
+RANK_DIM_JS = """() => {
+    const a = [...document.querySelectorAll('header a, header button, nav a, nav button')]
+        .find((e) => /logout/i.test(e.textContent || ''));
+    let header = 'no logout link';
+    if (a) {
+        const b = a.getBoundingClientRect();
+        const el = document.elementFromPoint(b.right - 2, b.top + b.height / 2);
+        header = el?.closest('[data-rank-dim]') ? 'dimmed'
+            : 'not under the ranking dim: ' + (el?.closest('[data-show-popup]') ? 'the pop-up dim' : (el?.textContent || '').trim().slice(0, 20));
+    }
+    const r = document.querySelector('[data-list-row]')?.getBoundingClientRect();
+    const row = r ? !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('[data-list-row]') : false;
+    return { header, row };
+}"""
+
+
+def test_home_expanded_ranking(page, backend: str, frontend: str, token: str):
+    """My List's Expand opens the big ranking over the grid, and a drag there saves.
+
+    The same component as Randomize's expanded ranking (flow 48), mounted
+    beside My List instead of over the wheel: it must stop at My List, a real
+    mouse drag must land where it was dropped on the server, and Collapse must
+    put the page back.
+    """
+    step(54, "step 1/5: seeding six shows, opening Home at 1366x768")
+    ids = season_ids(backend, 6)
+    seed_list(backend, token, ids)
+    size = page.viewport_size
+    undo = stub_translate(page)
+    try:
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.goto(frontend)
+        page.evaluate("t => localStorage.setItem('token', t)", token)
+        pin_season(page)
+        page.evaluate("() => localStorage.setItem('homeRankView', 'list')")
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_selector("[data-list-row]", timeout=15_000)
+
+        step(54, "step 2/5: Expand opens the ranking, which stops at My List")
+        fit = page.evaluate("""() => { const b = document.querySelector('[data-list-expand]').getBoundingClientRect(),
+            a = document.querySelector('aside').getBoundingClientRect();
+            return [b.left, b.right, a.left, a.right]; }""")
+        assert fit[0] >= fit[2] and fit[1] <= fit[3], (
+            f"My List's Expand button runs off the list: button {fit[0]:.0f}..{fit[1]:.0f}, list {fit[2]:.0f}..{fit[3]:.0f}")
+        page.click("[data-list-expand]")
+        page.wait_for_selector("[data-rank-collapse]", timeout=10_000)
+        geo = page.evaluate("""() => ({
+            right: document.querySelector('[data-rank-expanded]').getBoundingClientRect().right,
+            aside: document.querySelector('aside').getBoundingClientRect().left })""")
+        assert geo["right"] <= geo["aside"] + 1, (
+            f"the expanded ranking covers My List: right edge {geo['right']}, list at {geo['aside']}")
+        assert page.locator("[data-rank-board-row]").count() == 6, "the expanded ranking does not show every show"
+        dim = page.evaluate(RANK_DIM_JS)
+        assert dim["header"] == "dimmed", f"with the ranking expanded, the header above My List is not dimmed ({dim['header']})"
+        assert dim["row"], "with the ranking expanded, My List's rows are under the dim"
+
+        step(54, "step 3/5: a mouse drag of the first show below the third saves that order")
+        rows = page.locator("[data-rank-board-row]")
+        src = rows.nth(0).bounding_box()
+        dst = rows.nth(2).bounding_box()
+        page.mouse.move(src["x"] + 40, src["y"] + src["height"] / 2)
+        page.mouse.down()
+        for k in range(1, 9):
+            y = src["y"] + src["height"] / 2 + (dst["y"] + dst["height"] * 0.8 - src["y"] - src["height"] / 2) * k / 8
+            page.mouse.move(dst["x"] + 40, y)
+            page.wait_for_timeout(30)
+        page.mouse.up()
+        page.wait_for_timeout(1500)
+        held = [w["mediaId"] for w in server_list(backend, token)]
+        expected = [ids[1], ids[2], ids[0], ids[3], ids[4], ids[5]]
+        assert held == expected, (
+            f"the expanded ranking's drag did not save where it was dropped: the server "
+            f"has {held}, expected {expected}")
+
+        step(54, "step 4/5: Collapse closes it, and My List shows the new order")
+        page.click("[data-rank-collapse]")
+        page.wait_for_selector("[data-rank-expanded]", state="detached", timeout=5_000)
+        shown = row_order(page, "[data-list-row]")
+        assert shown == expected, f"after Collapse My List shows {shown}, expected {expected}"
+
+        step(54, "step 5/5: over an open pop-up, Escape closes the ranking and leaves the show open")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        page.click("[data-list-expand]")
+        page.wait_for_selector("[data-rank-collapse]", timeout=10_000)
+        dim = page.evaluate(RANK_DIM_JS)
+        assert dim["header"] == "dimmed", (f"with the ranking expanded over a show, the header above My List is "
+                                           f"not dimmed like the rest ({dim['header']})")
+        assert dim["row"], "with the ranking expanded over a show, My List's rows are under the dim"
+        page.keyboard.press("Escape")
+        page.wait_for_selector("[data-rank-expanded]", state="detached", timeout=5_000)
+        assert page.locator("[data-show-popup]").count() == 1, (
+            "Escape over the expanded ranking also closed the show pop-up underneath it")
+        page.keyboard.press("Escape")
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+    finally:
+        undo()
+        page.evaluate("() => localStorage.removeItem('homeRankView')")
+        if size:
+            page.set_viewport_size(size)
+    step(54, "PASS - Expand stops at My List, a real drag saved where it landed, Collapse closes it")
+
+
+def test_phone_popup_sheet(page, backend: str, frontend: str, token: str):
+    """On a phone the pop-up is a full-screen sheet, and Add brings My List over it.
+
+    The PC pop-up is a dialog beside My List; a 375px screen has no beside. So
+    the sheet fills the screen with the name box and Add straight under the
+    video, its title row stays put while it scrolls, and Add opens My List over
+    the sheet with the show already being placed. Hiding the list goes back to
+    the show - and must not count as the viewer choosing to hide My List.
+    """
+    step(55, "step 1/4: seeding two shows, My List hidden by choice, opening Home at 375x667")
+    ids = season_ids(backend, 2)
+    seed_list(backend, token, ids)
+    size = page.viewport_size
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False,
+                               catchUpMode=False, sidebarCollapsed=True)
+    undo = stub_translate(page)
+    stored = "() => (JSON.parse(localStorage.getItem('prefs-' + localStorage.getItem('username')) || '{}')).sidebarCollapsed"
+    on_top = """([sel, x, y]) => !!document.elementFromPoint(x, y)?.closest(sel)"""
+    try:
+        page.set_viewport_size({"width": 375, "height": 667})
+        page.goto(frontend)
+        wait_for_grids(page)
+
+        step(55, "step 2/4: the pop-up fills the screen, with Add under the video")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        sid = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        box = page.evaluate("""() => { const r = document.querySelector('[data-show-popup] [role=dialog]').getBoundingClientRect();
+            return [r.left, r.top, r.right, r.bottom]; }""")
+        assert all(abs(a - b) <= 1 for a, b in zip(box, [0, 0, 375, 667])), (
+            f"on a phone the pop-up is not a full-screen sheet: its panel is at {box}")
+        order = page.evaluate("""() => {
+            const top = (s) => document.querySelector(s)?.getBoundingClientRect().top ?? null;
+            return { video: top('.sc-player') ?? top('[data-no-trailer]'), foot: top('[data-popup-foot]'),
+                     side: top('[data-popup-description]') ?? top('[data-show-popup] .italic') }; }""")
+        assert order["video"] < order["foot"] < order["side"], (
+            f"on a phone the name box and Add are not straight under the video: tops {order}")
+        page.evaluate("() => { const p = document.querySelector('[data-show-popup] [role=dialog]'); p.scrollTop = p.scrollHeight; }")
+        page.wait_for_timeout(200)
+        title_top = page.evaluate("() => document.querySelector('[data-popup-title]').getBoundingClientRect().top")
+        assert 0 <= title_top < 40, f"the sheet's title row scrolled away: its top is at {title_top}"
+
+        step(55, "step 3/4: Add opens My List over the sheet, with the show being placed")
+        page.locator("[data-popup-add]").scroll_into_view_if_needed()
+        b = page.locator("[data-popup-add]").bounding_box()
+        assert page.evaluate(on_top, ["[data-popup-add]", b["x"] + b["width"] / 2, b["y"] + b["height"] / 2]), (
+            "Add to My List is covered on a phone")
+        page.click("[data-popup-add]")
+        page.wait_for_selector(f'[data-list-row="{sid}"][data-placing]', timeout=5_000)
+        page.wait_for_timeout(500)
+        assert page.evaluate(on_top, ["aside", 187, 333]), "after Add on a phone, My List is not on top of the sheet"
+
+        step(55, "step 4/4: hiding My List goes back to the show, and is not saved as a choice")
+        tab = 'aside button[aria-label="Hide My List"]'
+        tb = page.locator(tab).bounding_box()
+        assert page.evaluate(on_top, [tab, tb["x"] + tb["width"] / 2, tb["y"] + tb["height"] / 2]), (
+            "My List's hide tab is covered by its rows while a show is being placed")
+        page.click(tab)
+        page.wait_for_timeout(500)
+        assert page.evaluate(on_top, ["[data-show-popup]", 187, 333]), (
+            "hiding My List did not go back to the show")
+        assert page.evaluate(stored) is True, (
+            f"opening and closing My List over the show changed the saved choice to {page.evaluate(stored)!r}")
+    finally:
+        undo()
+        restore_home_prefs(page, old_prefs)
+        if size:
+            page.set_viewport_size(size)
+    step(55, "PASS - full-screen sheet, Add under the video, Add opens My List over it, Hide goes back")
+
+
+# My List's scroll area: the blank space under its last show (scrolled to the
+# end, so it is what the viewer sees there) and how far its right edge stops
+# short of the list's box - where its scrollbar sits.
+LIST_TAIL_JS = """() => { const ul = document.querySelector('aside ul');
+    const rows = ul.querySelectorAll('[data-list-row]'); const last = rows[rows.length - 1];
+    const u = ul.getBoundingClientRect(), l = last.getBoundingClientRect(), a = ul.closest('aside').getBoundingClientRect();
+    return { tail: Math.round(ul.scrollHeight - (l.bottom - u.top + ul.scrollTop)), edge: Math.round(a.right - u.right) }; }"""
+
+
+def test_popup_long_list(page, backend: str, frontend: str, token: str):
+    """The pop-up against a season-sized My List, not a handful of shows.
+
+    With thirty shows the list scrolls, so the show being placed has to be
+    kept in view as Add and the arrows move it. A name typed before a
+    click-to-add belongs to the show it adds. And double-clicking the open
+    show's own row selects its name without ending its placement.
+    """
+    step(56, "step 1/5: seeding thirty shows, Add new shows to: Bottom, opening Home at 1366x768")
+    ids = season_ids(backend, 30)
+    seed_list(backend, token, ids)
+    size = page.viewport_size
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False,
+                               catchUpMode=False)
+    undo = stub_translate(page)
+    in_view = """() => { const r = document.querySelector('[data-placing]'); if (!r) return null;
+        const b = r.getBoundingClientRect(), L = r.closest('ul').getBoundingClientRect();
+        return b.top >= L.top - 1 && b.bottom <= L.bottom + 1; }"""
+    try:
+        page.set_viewport_size({"width": 1366, "height": 768})
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_selector("[data-list-row]", timeout=15_000)
+        page.click('[data-add-at="BOTTOM"]')
+        page.wait_for_timeout(800)
+
+        step(56, "step 2/5: the list reaches My List's edge, its bottom space is the same with the pop-up open, "
+                 "and Add puts the show last and the list follows it")
+        closed = page.evaluate(LIST_TAIL_JS)
+        assert closed["edge"] <= 1, (f"My List's scroll area stops {closed['edge']}px short of the list's right edge, "
+                                     "leaving a gap between its scrollbar and the page's")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        page.wait_for_timeout(300)
+        opened = page.evaluate(LIST_TAIL_JS)
+        assert abs(opened["tail"] - closed["tail"]) <= 2, (
+            f"with the pop-up open My List has {opened['tail']}px of blank space under the last show, "
+            f"{closed['tail']}px without it")
+        page.click("[data-popup-add]")
+        page.wait_for_selector("[data-placing]", timeout=5_000)
+        page.wait_for_timeout(400)
+        placing = page.evaluate(LIST_TAIL_JS)
+        assert abs(placing["tail"] - closed["tail"]) <= 2, (
+            f"while placing a show My List has {placing['tail']}px of blank space under the last show, "
+            f"{closed['tail']}px without the pop-up")
+        assert page.evaluate(in_view), "after Add at the bottom of a long My List, the placed show is out of view"
+        page.locator("[data-placing]").evaluate("el => el.closest('ul').scrollTop = 0")
+        page.wait_for_timeout(200)
+        page.locator("body").focus()
+        for _ in range(3):
+            page.keyboard.press("ArrowUp")
+            page.wait_for_timeout(600)
+        assert page.evaluate(in_view), "the arrows moved the placed show out of view in a long My List"
+        page.click('button[aria-label="Close trailer"]')
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+        page.wait_for_timeout(800)
+
+        step(56, "step 3/5: a name typed before click-to-add is saved with the show")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        sid = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        page.fill("[data-popup-name]", "Typed Before Click")
+        page.locator("[data-list-row]").nth(1).click()
+        page.wait_for_selector(f'[data-list-row="{sid}"]', timeout=5_000)
+        page.wait_for_timeout(1500)
+        held = {w["mediaId"]: w.get("customName") for w in server_list(backend, token)}
+        assert held.get(sid) == "Typed Before Click", (
+            f"click-to-add dropped the typed name: the server has {held.get(sid)!r} for {sid}")
+
+        step(56, "step 4/5: double-clicking the open show's own row selects its name, still placing it")
+        # Twice, with the cursor moved away between: the second finds the pop-up
+        # already open on this show to be named, and must still select it.
+        for _ in range(2):
+            page.evaluate("() => document.activeElement?.blur()")
+            page.locator(f'[data-list-row="{sid}"] button[title]').first.dblclick()
+            page.wait_for_timeout(500)
+        st = page.evaluate("""sid => { const e = document.querySelector('[data-popup-name]');
+            return { open: Number(document.querySelector('[data-show-popup]')?.getAttribute('data-show-popup')),
+                     focused: document.activeElement === e, selected: e ? [e.selectionStart, e.selectionEnd, e.value.length] : null,
+                     placing: !!document.querySelector(`[data-list-row="${sid}"][data-placing]`) }; }""", sid)
+        assert st["open"] == sid, f"double-clicking the open show's row switched the pop-up to {st['open']}"
+        assert st["focused"] and st["selected"] == [0, st["selected"][2], st["selected"][2]] and st["selected"][2] > 0, (
+            f"double-clicking the open show's row did not select its name in the name box: {st}")
+        assert st["placing"], "double-clicking the open show's row ended placing it"
+
+        step(56, "step 5/5: a card's watched-trailer button right after an arrow keeps both changes")
+        # The arrow's save waits 400 ms; the card writes at once and re-reads the
+        # list. The re-read must not wipe the waiting move, nor the move the card.
+        before = row_order(page, "[data-list-row]")
+        i = before.index(sid)
+        # Out of the name box (step 4 left the cursor there): Up/Down while
+        # typing edit the text, not the list.
+        page.evaluate("() => document.activeElement?.blur()")
+        page.keyboard.press("ArrowDown")
+        page.click('button[aria-label="Close trailer"]')
+        page.locator("button:has-text('watched trailer')").first.click()
+        page.wait_for_timeout(2500)
+        held = [w["mediaId"] for w in server_list(backend, token)]
+        moved = before[:i] + [before[i + 1], sid] + before[i + 2:]
+        assert [m for m in held if m in set(before)] == moved, (
+            "the arrow's move was lost when a card's watched-trailer button wrote at the same time")
+        assert len(held) == len(before) + 1, (
+            f"the card's watched-trailer show was lost: the server holds {len(held)} shows, expected {len(before) + 1}")
+    finally:
+        undo()
+        restore_home_prefs(page, old_prefs)
+        if size:
+            page.set_viewport_size(size)
+    step(56, "PASS - long list keeps the placed show in view, click-to-add keeps the name, a double-click on its row selects the name")
+
+
+def test_popup_live_name(page, backend: str, frontend: str, token: str):
+    """The owner's walkthrough of the pop-up: what it dims, how naming feels.
+
+    The dim covers the whole page except My List itself - not a full-height
+    bright column that cuts through the header. Typing in "Your name for it"
+    renames the show in My List as you type, with no Enter or click away, while
+    the pop-up's own title stays the show's real title. And adding by a click
+    on My List can reach the bottom too, not only the gaps between shows.
+    """
+    step(57, "step 1/7: seeding three shows, opening a show at 1920x1080")
+    ids = season_ids(backend, 3)
+    seed_list(backend, token, ids)
+    size = page.viewport_size
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False,
+                               catchUpMode=False)
+    undo = stub_translate(page)
+    try:
+        page.set_viewport_size({"width": 1920, "height": 1080})
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_selector("[data-list-row]", timeout=15_000)
+
+        step(57, "step 2/7: settings on the countdown row, the list under the header, Expand at its right edge")
+        where = page.evaluate("""() => { const g = document.querySelector('[data-add-at-group]');
+            const a = document.querySelector('aside'); const h = document.querySelector('header');
+            const e = document.querySelector('[data-list-expand]').getBoundingClientRect();
+            const q = document.querySelector('[data-list-help]');
+            return { inList: !!g?.closest('aside'), onRow: !!g?.closest('[data-list-settings]'),
+                     helpInList: !!q?.closest('aside'),
+                     shortBy: q ? Math.round(q.getBoundingClientRect().right - e.right) : null,
+                     gap: Math.round(a.getBoundingClientRect().top - h.getBoundingClientRect().bottom),
+                     grid: (() => { const r = document.querySelector('[role=list]').getBoundingClientRect();
+                                    const right = window.innerWidth - r.right;
+                                    return [Math.round(r.left - right), Math.round(a.getBoundingClientRect().left - r.right)]; })() }; }""")
+        assert abs(where["grid"][0]) <= 2 and 14 <= where["grid"][1] <= 18, (
+            f"the grid is not centred and 1rem from My List (left margin less right, gap to the list): {where['grid']}")
+        assert not where["inList"] and where["onRow"], (
+            f"Add new shows to is not on the countdown row, outside My List: {where}")
+        assert abs(where["gap"]) <= 2, f"My List does not start where the header ends: {where['gap']}px between them"
+        assert where["helpInList"], f"the help tip is not in My List's header: {where}"
+        assert where["shortBy"] is not None and where["shortBy"] <= 2, (
+            f"Expand ranking stops short of My List's right edge by {where['shortBy']}px")
+
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        sid = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
+        real_title = page.inner_text("[data-popup-title]").strip()
+
+        step(57, "step 3/7: the header above My List is dimmed with the rest of the page")
+        hit = page.evaluate("""() => { const a = [...document.querySelectorAll('header a, header button, nav a, nav button')]
+                .find((e) => /logout/i.test(e.textContent || ''));
+            if (!a) return 'no logout link';
+            const b = a.getBoundingClientRect();
+            const el = document.elementFromPoint(b.right - 2, b.top + b.height / 2);
+            return el?.closest('[data-show-popup]') ? 'dimmed' : 'bright: ' + (el?.textContent || '').trim().slice(0, 20); }""")
+        assert hit == "dimmed", f"with the pop-up open, the header above My List is not dimmed ({hit})"
+
+        step(57, "step 4/7: the poster tops the description column, and a long description scrolls under it")
+        side = page.evaluate("""() => { const r = (s) => document.querySelector(s)?.getBoundingClientRect();
+            const p = r('[data-popup-poster]'), c = r('.popup-side'), t = r('[data-popup-side-text]');
+            const d = document.querySelector('[data-popup-description]');
+            const dlg = document.querySelector('[data-show-popup] [role=dialog]');
+            const before = c && c.height;
+            const orig = d ? d.innerHTML : '';
+            if (d) d.insertAdjacentHTML('beforeend', '<br>' + 'A long description line. '.repeat(400));
+            const st = document.querySelector('[data-popup-side-text]');
+            const after = document.querySelector('.popup-side')?.getBoundingClientRect().height;
+            const out = { poster: p && [p.top, p.height], col: c && [c.top, c.height], text: t && t.top,
+                          share: p && c ? p.height / c.height : null, font: d ? parseFloat(getComputedStyle(d).fontSize) : null,
+                          scrolls: st ? st.scrollHeight > st.clientHeight + 10 : false,
+                          grew: after - before, panel: [dlg.scrollHeight, dlg.clientHeight] };
+            window.__scOrigDescription = orig;
+            return out; }""")
+        # A person scrolls with the wheel; a script can scroll even a box
+        # with overflow: hidden, so scrollTop alone would prove nothing.
+        tb = page.locator("[data-popup-side-text]").bounding_box()
+        page.mouse.move(tb["x"] + tb["width"] / 2, tb["y"] + tb["height"] / 2)
+        page.mouse.wheel(0, 600)
+        page.wait_for_timeout(400)
+        side["scrolled"] = page.evaluate("() => document.querySelector('[data-popup-side-text]').scrollTop > 0")
+        page.evaluate("""() => { const d = document.querySelector('[data-popup-description]');
+            if (d) d.innerHTML = window.__scOrigDescription;
+            document.querySelector('[data-popup-side-text]').scrollTop = 0; }""")
+        assert side["poster"], f"the pop-up shows no poster beside its trailer: {side}"
+        assert abs(side["poster"][0] - side["col"][0]) <= 2 and side["text"] >= side["poster"][0] + side["poster"][1] - 1, (
+            f"the poster is not at the top of the description column, above the text: {side}")
+        assert 0.28 <= side["share"] <= 0.38, f"the poster is not about a third of the column's height: {side['share']:.2f}"
+        assert side["font"] and side["font"] >= 16, f"the description is {side['font']}px - too small to read on a TV"
+        assert side["scrolls"] and side["scrolled"], f"a long description cannot be scrolled in its column: {side}"
+        assert abs(side["grew"]) <= 1 and side["panel"][0] <= side["panel"][1] + 1, (
+            f"a long description stretched the pop-up instead of scrolling: {side}")
+
+        step(57, "step 5/7: click-to-add can put the show last")
+        assert page.locator("[data-place-last]").count() == 1, (
+            "click-to-add offers no place to put the show last - only the gaps between shows")
+        page.click("[data-place-last]")
+        page.wait_for_selector(f'[data-list-row="{sid}"]', timeout=5_000)
+        order = row_order(page, "[data-list-row]")
+        assert order[-1] == sid, f"click-to-add's last place did not put the show last: {order}"
+
+        step(57, "step 6/7: typing renames it in My List at once, and the pop-up keeps the real title")
+        page.click("[data-popup-name]")
+        page.keyboard.type("Live Name", delay=60)
+        page.wait_for_timeout(200)
+        row_text = page.inner_text(f'[data-list-row="{sid}"]')
+        assert "Live Name" in row_text, (
+            f"typing in the name box did not rename the show in My List as you type: the row reads {row_text!r}")
+        value = page.input_value("[data-popup-name]")
+        assert value == "Live Name", f"the name box changed what was typed: it reads {value!r}"
+        title = page.inner_text("[data-popup-title]").strip()
+        assert title.startswith(real_title) and "Live Name" not in title, (
+            f"the pop-up's title changed to the typed name: it reads {title!r}, the show is {real_title!r}")
+        page.wait_for_timeout(1500)
+        held = {w["mediaId"]: w.get("customName") for w in server_list(backend, token)}
+        assert held.get(sid) == "Live Name", f"the typed name was not saved: the server has {held.get(sid)!r}"
+
+        step(57, "step 7/7: emptying the name box puts the series name back, and it stays back")
+        def row_name():
+            return page.inner_text(f'[data-list-row="{sid}"]').strip()
+        page.click("[data-popup-name]")
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Delete")
+        page.wait_for_timeout(300)
+        assert "Live Name" not in row_name() and real_title.split(" (#")[0][:20] in row_name(), (
+            f"selecting the name and deleting it left My List showing {row_name()!r}")
+        page.keyboard.type("Ab", delay=60)
+        page.keyboard.press("Backspace")
+        page.keyboard.press("Backspace")
+        page.wait_for_timeout(300)
+        assert real_title.split(" (#")[0][:20] in row_name(), (
+            f"backspacing the name to nothing left My List showing {row_name()!r}")
+        page.click("[data-popup-title]")
+        page.keyboard.press("ArrowUp")
+        page.wait_for_timeout(1500)
+        held = {w["mediaId"]: w.get("customName") for w in server_list(backend, token)}
+        assert not held.get(sid), (
+            f"after the name was emptied, moving the show saved an old name again: {held.get(sid)!r}")
+    finally:
+        undo()
+        restore_home_prefs(page, old_prefs)
+        if size:
+            page.set_viewport_size(size)
+    step(57, "PASS - settings on the countdown row, header dimmed, click-to-add reaches the bottom, the name updates My List as you type and clears back to the title")
+
+
+def test_add_opens_popup_to_name(page, backend: str, frontend: str, token: str):
+    """With "Prompt rename when adding" on, adding a show opens the show pop-up.
+
+    Dragging a card into My List (or pressing "watched trailer") opens the
+    pop-up with the cursor in "Your name for it" and the trailer waiting for a
+    click rather than playing (the owner's call) - the viewer came to name the
+    show, not to watch it again. A waiting trailer asks for no translation: an
+    uncached one is a YouTube download and a Whisper run for a trailer that is
+    often never played. The show is already in My List, so it is being placed
+    as after Add, arrows and all. Opening a show from its card still follows
+    the autoplay option.
+    """
+    step(58, "step 1/4: two shows on the list, Prompt rename on, autoplay on, at 1920x1080")
+    seeded = season_ids(backend, 2)
+    seed_list(backend, token, seeded)
+    ah = {"Authorization": f"Bearer {token}"}
+    opts = requests.get(f"{backend}/api/options", headers=ah, timeout=15).json()
+    if not opts.get("videoAutoplay"):
+        r = requests.put(f"{backend}/api/options", headers=ah, timeout=15, json={**opts, "videoAutoplay": True})
+        assert r.status_code == 200, f"could not turn autoplay on: {r.status_code} {r.text[:120]}"
+    size = page.viewport_size
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False,
+                               catchUpMode=False, autoRename=True)
+    undo = stub_translate(page)
+    streams: list = []
+    def on_stream(req):
+        if "/api/translate/stream" in req.url:
+            streams.append(req.url)
+    page.on("request", on_stream)
+
+    def popup_state():
+        return page.evaluate("""() => { const f = document.querySelector('iframe[title="Trailer video"]');
+            return { id: Number(document.querySelector('[data-show-popup]')?.getAttribute('data-show-popup')),
+                     focused: !!document.activeElement?.matches('[data-popup-name]'),
+                     dialogs: document.querySelectorAll('dialog[open]').length,
+                     autoplay: f ? (f.src.match(/autoplay=(\\d)/) || [])[1] : null }; }""")
+
+    try:
+        page.set_viewport_size({"width": 1920, "height": 1080})
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_function("n => document.querySelectorAll('[data-list-row]').length === n", arg=len(seeded),
+                               timeout=15_000)
+
+        def placing_state(sid):
+            return page.evaluate("""sid => {
+                const row = document.querySelector(`[data-list-row="${sid}"]`);
+                return { placing: !!row?.hasAttribute('data-placing'),
+                         arrows: !!row?.querySelector('[data-rank-up]') && !!row?.querySelector('[data-rank-down]') };
+            }""", sid)
+
+        step(58, "step 2/4: dragging a card into My List opens the pop-up on the name box, trailer waiting")
+        page.evaluate("""() => {
+            const card = document.querySelector('[role=list] > [role=listitem][draggable=true]:has(img[src*="ytimg.com"])');
+            const aside = document.querySelector('aside');
+            const r = aside.getBoundingClientRect();
+            card.dispatchEvent(new DragEvent('dragstart', { bubbles: true }));
+            const ev = (t) => new DragEvent(t, { bubbles: false, cancelable: true, clientX: r.left + 40, clientY: r.bottom - 20 });
+            aside.dispatchEvent(ev('dragover'));
+            aside.dispatchEvent(ev('drop'));
+            card.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
+        }""")
+        # The dropped show is the one row that was not seeded.
+        page.wait_for_function("n => document.querySelectorAll('[data-list-row]').length === n", arg=len(seeded) + 1,
+                               timeout=5_000)
+        sid = next(i for i in row_order(page, "[data-list-row]") if i not in seeded)
+        try:
+            page.wait_for_selector("[data-show-popup]", timeout=5_000)
+        except PWTimeout:
+            raise AssertionError("dragging a show into My List did not open the show pop-up "
+                                 f"({page.locator('dialog[open]').count()} old rename dialog(s) open)")
+        page.wait_for_selector('iframe[title="Trailer video"]', timeout=10_000)
+        st = popup_state()
+        assert st["dialogs"] == 0, "adding with Prompt rename on still opened the old rename dialog"
+        assert st["id"] == sid, f"the pop-up opened on {st['id']}, not the dropped show {sid}"
+        assert st["focused"], "the pop-up opened, but the cursor is not in Your name for it"
+        assert st["autoplay"] == "0", f"the trailer plays when the pop-up opens to name a show (autoplay={st['autoplay']})"
+        pl = placing_state(sid)
+        assert pl["placing"] and pl["arrows"], (f"the dragged show opened in the pop-up but is not being placed in My List "
+                                                f"(highlighted={pl['placing']}, arrows={pl['arrows']})")
+        page.keyboard.type("Dragged Nick")
+        page.keyboard.press("Enter")
+        before = row_order(page, "[data-list-row]")
+        page.locator(f'[data-list-row="{sid}"] [data-rank-up]').click()
+        page.wait_for_timeout(1500)
+        after = row_order(page, "[data-list-row]")
+        assert after.index(sid) == before.index(sid) - 1, f"Move up did not move the dragged show: {before} -> {after}"
+        held = server_list(backend, token)
+        names = {w["mediaId"]: w.get("customName") for w in held}
+        assert names.get(sid) == "Dragged Nick", f"the typed name did not save: the server has {names.get(sid)!r}"
+        assert [w["mediaId"] for w in held] == after, f"the move did not save: server {[w['mediaId'] for w in held]}, list {after}"
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+
+        step(58, "step 3/4: watched trailer opens it the same way")
+        page.locator("button:has-text('watched trailer')").first.click()
+        try:
+            page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        except PWTimeout:
+            raise AssertionError("watched trailer with Prompt rename on did not open the show pop-up "
+                                 f"({page.locator('dialog[open]').count()} old rename dialog(s) open)")
+        page.wait_for_timeout(300)
+        st = popup_state()
+        assert st["dialogs"] == 0, "watched trailer with Prompt rename on still opened the old rename dialog"
+        assert st["focused"], "watched trailer opened the pop-up without the cursor in Your name for it"
+        if st["autoplay"] is not None:
+            assert st["autoplay"] == "0", "watched trailer's pop-up plays the trailer"
+        page.wait_for_selector(f'[data-list-row="{st["id"]}"]', timeout=5_000)
+        pl = placing_state(st["id"])
+        assert pl["placing"] and pl["arrows"], (f"watched trailer opened the pop-up but the show is not being placed "
+                                                f"in My List (highlighted={pl['placing']}, arrows={pl['arrows']})")
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+
+        assert not streams, (f"a show opened to be named asked for its translation before anyone pressed "
+                             f"play ({len(streams)} stream request(s))")
+
+        step(58, "step 4/4: a card's trailer thumbnail still opens it playing, per the autoplay option")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector('iframe[title="Trailer video"]', timeout=10_000)
+        st = popup_state()
+        assert st["autoplay"] == "1", f"opening a show from its card no longer autoplays (autoplay={st['autoplay']})"
+        assert not st["focused"], "opening a show from its card put the cursor in the name box"
+        page.wait_for_timeout(500)
+        assert streams, "a show opened playing asked for no translation, so the check above proves nothing"
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+    finally:
+        page.remove_listener("request", on_stream)
+        undo()
+        restore_home_prefs(page, old_prefs)
+        if not opts.get("videoAutoplay"):
+            requests.put(f"{backend}/api/options", headers=ah, timeout=15, json=opts)
+        if size:
+            page.set_viewport_size(size)
+    step(58, "PASS - adding with Prompt rename on opens the pop-up on the name box with the trailer waiting "
+             "and no translation asked for")
+
+
+def human_dblclick(page, sel: str, gap_ms: int = 120) -> None:
+    """A double-click at a person's pace: two clicks `gap_ms` apart.
+
+    Playwright's dblclick sends both clicks back to back, so a page timer can
+    never run between them - unlike a real double-click, ~100-200 ms apart.
+    """
+    b = page.locator(sel).first.bounding_box()
+    x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.up()
+    page.wait_for_timeout(gap_ms)
+    page.mouse.down(click_count=2)
+    page.mouse.up(click_count=2)
+
+
+def rename_in_popup(page, sid: int, name: str) -> None:
+    """Rename a My List show the way a viewer does: double-click its row, type.
+
+    The pop-up opens on the name box with the old name selected, so typing
+    replaces it; Enter saves, and the pop-up is closed again afterwards.
+    """
+    page.dblclick(f"[data-list-row='{sid}'] button[title]")
+    page.wait_for_selector(f"[data-show-popup='{sid}']", timeout=10_000)
+    page.wait_for_function("() => document.activeElement?.matches('[data-popup-name]')", timeout=5_000)
+    page.keyboard.type(name)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+    page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+
+
+def test_dblclick_opens_popup_to_name(page, backend: str, frontend: str, token: str):
+    """Double-clicking a My List show opens the show pop-up, ready to rename.
+
+    There is no separate rename box (the owner's call): the pop-up opens on
+    the name box with the current name selected, so typing replaces it, and
+    the trailer waits. Remove from My List is in the pop-up's foot. While
+    another show is being placed, the double-click's first click must not also
+    move it.
+    """
+    step(59, "step 1/6: three shows on the list, one named, autoplay on, at 1920x1080")
+    ids = season_ids(backend, 3)
+    ah = {"Authorization": f"Bearer {token}"}
+    r = requests.put(f"{backend}/api/list", headers=ah, timeout=15, json={
+        "season": SEEDED_SEASON, "year": SEEDED_YEAR,
+        "items": [{"mediaId": m, **({"customName": "Old Nick"} if m == ids[1] else {})} for m in ids]})
+    assert r.status_code == 200, f"could not seed the list: {r.status_code} {r.text[:120]}"
+    opts = requests.get(f"{backend}/api/options", headers=ah, timeout=15).json()
+    if not opts.get("videoAutoplay"):
+        r = requests.put(f"{backend}/api/options", headers=ah, timeout=15, json={**opts, "videoAutoplay": True})
+        assert r.status_code == 200, f"could not turn autoplay on: {r.status_code} {r.text[:120]}"
+    size = page.viewport_size
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    pin_season(page)
+    old_prefs = set_home_prefs(page, hideInList=True, hideSequels=False, hideAdult=False, catchUpMode=False)
+    undo = stub_translate(page)
+
+    def name_box():
+        return page.evaluate("""() => { const e = document.querySelector('[data-popup-name]');
+            return { id: Number(document.querySelector('[data-show-popup]')?.getAttribute('data-show-popup')),
+                     focused: document.activeElement === e, value: e?.value,
+                     selected: e ? [e.selectionStart, e.selectionEnd] : null,
+                     dialogs: document.querySelectorAll('dialog[open]').length }; }""")
+
+    try:
+        page.set_viewport_size({"width": 1920, "height": 1080})
+        page.goto(frontend)
+        wait_for_grids(page)
+        page.wait_for_function("n => document.querySelectorAll('[data-list-row]').length === n", arg=3, timeout=15_000)
+
+        step(59, "step 2/6: double-clicking a named show opens the pop-up with its name selected")
+        page.dblclick(f"[data-list-row='{ids[1]}'] button[title]")
+        try:
+            page.wait_for_selector("[data-show-popup]", timeout=5_000)
+        except PWTimeout:
+            raise AssertionError("double-clicking a My List show did not open the show pop-up "
+                                 f"({page.locator('dialog[open]').count()} old rename box(es) open)")
+        page.wait_for_timeout(300)
+        st = name_box()
+        assert st["dialogs"] == 0, "double-clicking a My List show still opened the old rename box"
+        assert st["id"] == ids[1], f"the pop-up opened on {st['id']}, not the double-clicked show {ids[1]}"
+        assert st["focused"], "double-click opened the pop-up without the cursor in Your name for it"
+        assert st["value"] == "Old Nick" and st["selected"] == [0, len("Old Nick")], (
+            f"the name is not selected to type over: value {st['value']!r}, selection {st['selected']}")
+        frame = page.locator('iframe[title="Trailer video"]')
+        if frame.count():
+            assert "autoplay=0" in (frame.get_attribute("src") or ""), "double-click to rename plays the trailer"
+        arrows = page.evaluate("""sid => { const r = document.querySelector(`[data-list-row="${sid}"]`);
+            return !!r?.hasAttribute('data-placing') && !!r?.querySelector('[data-rank-up]'); }""", ids[1])
+        assert arrows, "double-clicking a My List show opened the pop-up without its arrows in My List"
+        page.keyboard.type("New Nick")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(1500)
+        names = {w["mediaId"]: w.get("customName") for w in server_list(backend, token)}
+        assert names.get(ids[1]) == "New Nick", f"typing over the selected name did not rename it: {names.get(ids[1])!r}"
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+
+        step(59, "step 3/6: Enter on a My List show opens the pop-up the same way")
+        page.focus(f"[data-list-row='{ids[2]}'] button[title]")
+        page.keyboard.press("Enter")
+        try:
+            page.wait_for_selector(f"[data-show-popup='{ids[2]}']", timeout=5_000)
+        except PWTimeout:
+            raise AssertionError("Enter on a My List show did not open the show pop-up")
+        page.wait_for_timeout(300)
+        assert name_box()["focused"], "Enter on a My List show opened the pop-up without the cursor in the name box"
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+
+        step(59, "step 4/6: a card's cover opens the pop-up on the name box, trailer waiting")
+        page.locator("[data-open-show]").first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        page.wait_for_timeout(300)
+        st = name_box()
+        assert st["focused"], "a card's cover opened the pop-up without the cursor in Your name for it"
+        frame = page.locator('iframe[title="Trailer video"]')
+        if frame.count():
+            assert "autoplay=0" in (frame.get_attribute("src") or ""), (
+                "a card's cover opened the pop-up playing the trailer - only the trailer thumbnail should")
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+        page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
+
+        step(59, "step 5/6: while placing a show, double-clicking another opens it and moves nothing")
+        page.locator('button:has(img[src*="ytimg.com"])').first.click()
+        page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        page.click("[data-popup-add]")
+        page.wait_for_selector("[data-placing]", timeout=5_000)
+        page.wait_for_timeout(1500)
+        before = row_order(page, "[data-list-row]")
+        human_dblclick(page, f"[data-list-row='{ids[0]}'] button[title]")
+        page.wait_for_timeout(1500)
+        after = row_order(page, "[data-list-row]")
+        assert after == before, f"double-clicking a show while placing another also moved it: {before} -> {after}"
+        assert [w["mediaId"] for w in server_list(backend, token)] == before, "the double-click's stray move was saved"
+        open_id = page.get_attribute("[data-show-popup]", "data-show-popup")
+        assert open_id == str(ids[0]), f"double-clicking a show while placing another left the pop-up on {open_id}"
+        assert name_box()["focused"], "double-click while placing opened the pop-up without the cursor in the name box"
+
+        step(59, "step 6/6: Remove from My List in the pop-up takes the show off the list")
+        page.click("[data-popup-remove]")
+        page.wait_for_timeout(1500)
+        assert ids[0] not in row_order(page, "[data-list-row]"), "Remove from My List left the show in My List"
+        assert ids[0] not in [w["mediaId"] for w in server_list(backend, token)], "Remove from My List did not save"
+        assert page.locator("[data-popup-add]").count() == 1, "after Remove the pop-up does not offer Add to My List"
+        page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
+    finally:
+        undo()
+        restore_home_prefs(page, old_prefs)
+        if not opts.get("videoAutoplay"):
+            requests.put(f"{backend}/api/options", headers=ah, timeout=15, json=opts)
+        if size:
+            page.set_viewport_size(size)
+    step(59, "PASS - double-click and Enter open the pop-up with the name selected, nothing moves, Remove is in the pop-up")
+
+
 def test_leftover_survives_sidebar_edit(page, backend: str, frontend: str, token: str):
     """A Leftovers entry on My List survives an edit in the sidebar.
 
@@ -2343,9 +3492,7 @@ def test_leftover_survives_sidebar_edit(page, backend: str, frontend: str, token
                               f"sidebar ({shown}) - and the next sidebar edit will delete it")
 
     step(44, "step 3/5: renaming another row")
-    page.dblclick(f"[data-list-row='{ids[0]}'] button[title]")
-    page.fill("dialog[open] input", "renamed by flow 44")
-    page.click("dialog[open] button.btn-primary")
+    rename_in_popup(page, ids[0], "renamed by flow 44")
     page.wait_for_timeout(1500)
 
     step(44, "step 4/5: the server still holds the Leftovers show")
@@ -2364,9 +3511,7 @@ def test_leftover_survives_sidebar_edit(page, backend: str, frontend: str, token
         page.reload()
         page.wait_for_selector(f"[data-list-row='{ids[1]}']", timeout=60_000)
         page.wait_for_timeout(1000)
-        page.dblclick(f"[data-list-row='{ids[1]}'] button[title]")
-        page.fill("dialog[open] input", "renamed again by flow 44")
-        page.click("dialog[open] button.btn-primary")
+        rename_in_popup(page, ids[1], "renamed again by flow 44")
         page.wait_for_timeout(1500)
     finally:
         page.unroute(pattern)
@@ -2425,9 +3570,7 @@ def test_list_load_failure_visible(page, backend: str, frontend: str, token: str
     list_write = re.compile(r"/api/list$")
     page.route(list_write, fail_put)
     try:
-        page.dblclick(f"[data-list-row='{ids[0]}'] button[title]")
-        page.fill("dialog[open] input", "renamed by flow 45")
-        page.click("dialog[open] button.btn-primary")
+        rename_in_popup(page, ids[0], "renamed by flow 45")
         try:
             page.wait_for_selector("[data-list-save-error]", timeout=10_000)
         except Exception:
@@ -3055,6 +4198,7 @@ def test_nicknames_set_and_shown(page, backend: str, frontend: str, token: str):
     step(36, "step 1/4: seeding a list and naming one entry through the UI")
     ids = season_ids(backend, 3)
     seed_list(backend, token, ids)
+    undo = stub_translate(page)
     page.goto(frontend)
     page.evaluate("t => localStorage.setItem('token', t)", token)
     pin_season(page)
@@ -3073,16 +4217,11 @@ def test_nicknames_set_and_shown(page, backend: str, frontend: str, token: str):
                 pass
     page.on("request", on_req)
     try:
-        page.locator(f'[data-list-row="{target}"] button').first.dblclick()
-        page.wait_for_selector("#watchlist-custom-name", timeout=10_000)
-        page.fill("#watchlist-custom-name", nickname)
-        # Scoped to the dialog, and exact: a trailer button's aria-label reads
-        # "Play trailer for Saved By the Ice Cold Prince's Embrace", which a
-        # substring match on "Save" happily picks up.
-        page.locator("dialog").get_by_role("button", name="Save", exact=True).click()
+        rename_in_popup(page, target, nickname)
         page.wait_for_timeout(1500)
     finally:
         page.remove_listener("request", on_req)
+        undo()
 
     step(36, "step 2/4: the name reached the server inside the whole-list PUT")
     assert sent, "saving a nickname fired no PUT /api/list"
@@ -3163,6 +4302,15 @@ SELECTABLE_FLOWS = {
     "expanded ranking",
     "slice double-click",
     "copy list",
+    "popup leaves my list usable",
+    "popup add and name",
+    "popup placing",
+    "home expanded ranking",
+    "phone popup sheet",
+    "popup long list",
+    "popup live name",
+    "add opens popup to name",
+    "dblclick opens popup to name",
 }
 
 
@@ -4535,6 +5683,15 @@ def main():
                 ("expanded ranking",    lambda: test_expanded_ranking(page, args.backend, frontend, token_a)),
                 ("slice double-click",  lambda: test_slice_double_click(page, args.backend, frontend, token_a)),
                 ("copy list",           lambda: test_copy_list(page, args.backend, frontend)),
+                ("popup leaves my list usable", lambda: test_popup_leaves_my_list_usable(page, args.backend, frontend, token_a)),
+                ("popup add and name",  lambda: test_popup_add_and_name(page, args.backend, frontend, token_a)),
+                ("popup placing",       lambda: test_popup_placing(page, args.backend, frontend, token_a)),
+                ("home expanded ranking", lambda: test_home_expanded_ranking(page, args.backend, frontend, token_a)),
+                ("phone popup sheet",   lambda: test_phone_popup_sheet(page, args.backend, frontend, token_a)),
+                ("popup long list",     lambda: test_popup_long_list(page, args.backend, frontend, token_a)),
+                ("popup live name",     lambda: test_popup_live_name(page, args.backend, frontend, token_a)),
+                ("add opens popup to name", lambda: test_add_opens_popup_to_name(page, args.backend, frontend, token_a)),
+                ("dblclick opens popup to name", lambda: test_dblclick_opens_popup_to_name(page, args.backend, frontend, token_a)),
             ]
             if args.only_flows:
                 want = [x.strip() for x in args.only_flows.split(",") if x.strip()]

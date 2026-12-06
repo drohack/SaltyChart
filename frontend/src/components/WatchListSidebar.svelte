@@ -8,7 +8,6 @@
   export let user: string | null = null;
 import { dragged } from '../stores/drag';
 import { authToken } from '../stores/auth';
-import DOMPurify from 'dompurify';
 // Reactive trigger for title-language changes
 /**
  * Get display title based on user's language preference and custom labels.
@@ -24,6 +23,7 @@ function getItemTitle(item: any): string {
 
 import { createEventDispatcher } from 'svelte';
 import { beforeUpdate, afterUpdate, tick } from 'svelte';
+import { insertAt, moveIndex, nudgeTarget } from '../lib/rankPlacement';
 
 // ---------------------------------------------------------------------------
 // Mobile-friendly behaviour
@@ -42,12 +42,34 @@ import { beforeUpdate, afterUpdate, tick } from 'svelte';
 // component's own classes key off.
 export let collapsed = typeof window !== 'undefined' && window.innerWidth < 640;
 
+// Home's show pop-up covers everything left of this column, so it needs the
+// column's width - and while it (or the expanded ranking) is open the list is
+// raised above the dim, or the rows would sit under it and placing a show
+// would mean closing it.
+export let width = 0;
+export let raised = false;
+/** The show in Home's pop-up (null when closed), and the one being placed. */
+export let openShow: any = null;
+export let placingId: number | null = null;
+$: openId = openShow?.id ?? null;
+// With the pop-up's show not in the list yet, a click on a row adds it there.
+$: clickToAdd = openShow != null && !list.some((i) => i.id === openShow.id);
+
 // Both toggles announce the new state as well as setting it. Home needs to know
 // this was a *user choice* rather than the width default, and it must not try to
 // infer that by diffing `collapsed` across a reactive pass - it did, and the
 // inference was wrong whenever a stored value disagreed with the default (see
 // the `sidebarChoiceMade` comment in Home.svelte).
+/** On a phone, opened over the show pop-up by its Add - above the sheet, and its hide tab goes back to the show. */
+export let overShow = false;
+
 function hideSidebar() {
+  // Opened over the show by Add, not by the viewer: closing it is not a choice
+  // about My List, so Home puts it back as it was instead of saving anything.
+  if (overShow) {
+    dispatch('closedrawer');
+    return;
+  }
   collapsed = true;
   dispatch('collapse', true);
 }
@@ -114,6 +136,9 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
 
     ul.style.maxHeight = 'none';
     ul.style.height = 'auto';
+    // The edge-to-edge margin is for the live list's scrollbar.
+    ul.style.marginRight = '0';
+    ul.style.paddingRight = '0';
     ul.style.overflowY = 'visible';
     ul.style.overflowX = 'visible';
     ul.style.whiteSpace = 'nowrap';
@@ -148,14 +173,12 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
     const btnDisplay = shareBtn?.style.display ?? '';
     if (shareBtn) shareBtn.style.display = 'none';
 
-    // Hide the “Prompt rename” toggle so it doesn’t appear in the exported
-    // image. We locate the label by its text content to stay resilient to
-    // markup tweaks.
-    const renameLabel = Array.from(workEl.querySelectorAll('label')).find((l) =>
-      l.textContent?.trim().startsWith('Prompt rename')
-    ) as HTMLElement | undefined;
-    const renameDisplay = renameLabel?.style.display ?? '';
-    if (renameLabel) renameLabel.style.display = 'none';
+    // The pop-up's placing aids are for the screen, not the picture.
+    workEl.querySelectorAll('[data-share-hide]').forEach((el) => el.remove());
+    workEl.querySelectorAll('[data-open], [data-placing]').forEach((el) => {
+      el.classList.remove('ring-2', 'ring-inset', 'ring-primary', 'bg-primary/20');
+      el.classList.add('bg-base-100');
+    });
 
     // Eliminate possible scrollbars inside the list.
     ul.style.overflowY = 'visible';
@@ -247,7 +270,6 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
     } catch (e) {
       console.error('Failed to export list', e);
     } finally {
-      if (renameLabel) renameLabel.style.display = renameDisplay;
       posters.forEach((p, idx) => (p.style.display = posterDisplay[idx]));
       borderFix?.remove();
       // restore list-item borders in clone (redundant but safe)
@@ -259,35 +281,25 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
   /* --------------------------------------------------------------
    * List manipulation helpers
    * ------------------------------------------------------------*/
-  async function addItemAt(item: any, index: number) {
-    if (list.find((i) => i.id === item.id)) return; // avoid duplicates
-
-    const updated = [...list];
-    updated.splice(index, 0, item);
-    list = updated;
-
-    // scroll restoration handled globally in afterUpdate
-
-    dispatch(
-      'update',
-      list.map((a) => ({ mediaId: a.id, customName: customNames[a.id] ?? null, watchedAt: a.watchedAt ?? null }))
-    );
+  /** One update for the add and its name, so Home saves them together. */
+  function addItemAt(item: any, index: number, name = '') {
+    if (list.some((i) => i.id === item.id)) return;
+    list = insertAt(list, { ...item, watchedAt: null }, index);
+    if (name) customNames = { ...customNames, [item.id]: name };
+    emitUpdate();
   }
 
-  async function move(from: number, to: number) {
-    if (from === to || from < 0 || from >= list.length) return;
+  /** A card dropped in from the grid. Home decides whether to open it to name (Prompt rename). */
+  function dropFromGrid(index: number) {
+    addItemAt($dragged, index);
+    dispatch('added', $dragged);
+  }
 
-    const dest = from < to ? to - 1 : to; // adjust if moving downwards
-    const updated = [...list];
-    const [spliced] = updated.splice(from, 1);
-    updated.splice(dest, 0, spliced);
+  function move(from: number, to: number) {
+    const updated = moveIndex(list, from, to);
+    if (!updated) return;
     list = updated;
-
-    // scroll restoration handled globally
-    dispatch(
-      'update',
-      list.map((a) => ({ mediaId: a.id, customName: customNames[a.id] ?? null, watchedAt: a.watchedAt ?? null }))
-    );
+    emitUpdate();
   }
 
   // Index of item being dragged from inside the list (-1 when dragging from grid)
@@ -299,80 +311,146 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
   // Custom labels keyed by mediaId
   let customNames: Record<number, string> = {};
 
-  /* --------------------------------------------------------------
-   * Custom name modal state & helpers
-   * ------------------------------------------------------------*/
-  let modal: HTMLDialogElement;
-  let editingItem: any = null; // item currently being renamed
-  let modalName: string = '';
-  let nameInput: HTMLInputElement;
-
-  // Whether to open rename dialog automatically when adding from grid (bound from parent)
-  export let autoRename: boolean = false;
-
-  function openNameModal(item: any) {
-    editingItem = item;
-    modalName = customNames[item.id] ?? '';
-    modal?.showModal();
-
-    // Focus the input after modal renders
-    tick().then(() => {
-      nameInput?.focus();
-      nameInput?.select();
-    });
-  }
-
-  function closeModal() {
-    // editingItem cleanup runs in the dialog's on:close handler so all
-    // close paths (Cancel, Escape, backdrop click, Save) share one source
-    // of truth.
-    modal?.close();
-  }
-
-  function saveName() {
-    if (!editingItem) return;
-
-    const trimmed = modalName.trim();
-    if (trimmed) {
-      customNames[editingItem.id] = trimmed;
-    } else {
-      delete customNames[editingItem.id];
+  /** Renaming a show is Home's pop-up, opened on its name box (`name`). */
+  function nameRow(item: any) {
+    if (pendingPick) {
+      clearTimeout(pendingPick);
+      pendingPick = null;
     }
+    dispatch('name', item);
+  }
 
-    // notify parent so it can persist
+  function emitUpdate() {
     dispatch(
       'update',
       list.map((a) => ({ mediaId: a.id, customName: customNames[a.id] ?? null, watchedAt: a.watchedAt ?? null }))
     );
-
-    closeModal();
   }
 
-  // Expose helper so parent components can trigger the rename modal after
-  // programmatically adding an item (e.g. via “watched trailer” action).
-  export function promptRenameFor(id: number) {
-    const item = list.find((it) => it.id === id);
-    if (item) openNameModal(item);
+  /** Home's pop-up puts its show in: at an index or either end, with the name typed for it. */
+  export function addShow(item: any, index: number | 'TOP' | 'BOTTOM', name = '') {
+    addItemAt(item, index === 'TOP' ? 0 : index === 'BOTTOM' ? list.length : index, name);
   }
 
-  function removeEditingItem() {
-    if (!editingItem) return;
-    list = list.filter((it) => it.id !== editingItem.id);
-    dispatch(
-      'update',
-      list.map((a) => ({ mediaId: a.id, customName: customNames[a.id] ?? null, watchedAt: a.watchedAt ?? null }))
-    );
-    closeModal();
+  /** Set (or, given only spaces, clear) a show's name in the list. */
+  export function setName(id: number, name: string) {
+    const trimmed = name.trim();
+    if (trimmed) customNames[id] = trimmed;
+    else delete customNames[id];
+    customNames = customNames;
+    emitUpdate();
   }
 
-// Populate from initial list (runs whenever list changes)
-$: {
-  for (const it of list) {
-    if (it.customName && !customNames[it.id]) {
-      customNames[it.id] = it.customName;
+  // -- Placing the pop-up's show ----------------------------------------
+  // The same aids as Randomize's Watched rail: arrows, a click on the show it
+  // beats, "put it last". An arrow press moves the row out from under the
+  // mouse, so the next click of a repeated press would land on whichever show
+  // slid into its place - clicks on other rows are ignored for a moment after
+  // one, and the list is scrolled by the distance the row moved.
+  let anchorTop: number | null = null;
+  let lastNudgeAt = 0;
+  const NUDGE_GUARD_MS = 500;
+
+  /** The click target under the last row: "add it last" or "put it last". */
+  $: showLast = clickToAdd || (placingId != null && list.some((it) => it.id === placingId));
+
+  export function nudge(d: number) {
+    const i = list.findIndex((it) => it.id === placingId);
+    if (i === -1) return;
+    lastNudgeAt = Date.now();
+    const to = nudgeTarget(i, d, list.length);
+    if (to == null) return;
+    anchorTop = (listEl?.querySelector('[data-placing]') as HTMLElement | null)?.getBoundingClientRect().top ?? null;
+    move(i, to);
+  }
+
+  function placeLast() {
+    if (clickToAdd) {
+      if (Date.now() - lastNudgeAt < NUDGE_GUARD_MS) return;
+      lastNudgeAt = Date.now();
+      dispatch('addat', list.length);
+      return;
     }
+    const i = list.findIndex((it) => it.id === placingId);
+    if (i === -1 || i === list.length - 1) return;
+    if (Date.now() - lastNudgeAt < NUDGE_GUARD_MS) return;
+    lastNudgeAt = Date.now();
+    move(i, list.length);
   }
-}
+
+  // A row click places the open show; a double-click on a row opens that row's
+  // show instead. Its first click arrives first, so a pick waits out the
+  // double-click time and a double-click cancels it - otherwise a double-click
+  // would move the placed show and then open the other one.
+  const DOUBLE_CLICK_MS = 300;
+  let pendingPick: ReturnType<typeof setTimeout> | null = null;
+
+  function onRowClick(e: MouseEvent, item: any) {
+    if (e.detail > 1) return; // the second click of a double-click
+    if (!clickToAdd && (placingId == null || item.id === placingId)) return;
+    if (pendingPick) clearTimeout(pendingPick);
+    pendingPick = setTimeout(() => {
+      pendingPick = null;
+      const i = list.findIndex((it) => it.id === item.id);
+      if (i !== -1) pickRow(item, i);
+    }, DOUBLE_CLICK_MS);
+  }
+
+  function pickRow(item: any, i: number) {
+    if (Date.now() - lastNudgeAt < NUDGE_GUARD_MS) return; // a repeated press, not a pick
+    if (clickToAdd) {
+      lastNudgeAt = Date.now();
+      dispatch('addat', i);
+      return;
+    }
+    if (placingId == null || item.id === placingId) return;
+    const from = list.findIndex((it) => it.id === placingId);
+    if (from === -1) return;
+    lastNudgeAt = Date.now(); // a double-click is one pick, not two
+    move(from, i);
+  }
+
+  // Keep the open row in view when it opens and when the arrows or a click
+  // move it - never during a drag, which has its own edge auto-scroll. The
+  // scroll restore runs first, in this same callback: as a separate,
+  // later-registered afterUpdate it would undo every scroll made here.
+  let lastShownKey = '';
+  afterUpdate(() => {
+    if (listEl) listEl.scrollTop = _savedScroll;
+    const idx = openId == null ? -1 : list.findIndex((it) => it.id === openId);
+    const key = `${openId}:${idx}`;
+    if (key === lastShownKey) return;
+    lastShownKey = key;
+    if (!listEl || idx === -1 || dragIdx !== -1) { anchorTop = null; return; }
+    const el = listEl.querySelector('[data-open]') as HTMLElement | null;
+    if (!el) return;
+    // An arrow press keeps the row where it was on screen (under the mouse)...
+    if (anchorTop != null) {
+      listEl.scrollTop += el.getBoundingClientRect().top - anchorTop;
+      anchorTop = null;
+    }
+    // ...unless that is out of view, as after the list was scrolled away.
+    const r = el.getBoundingClientRect(), L = listEl.getBoundingClientRect();
+    if (r.top < L.top + 8 || r.bottom > L.bottom - 8) listEl.scrollTop += r.top - L.top - L.height / 2;
+  });
+
+  /** Take a show off the list (Remove from My List, in Home's pop-up). */
+  export function removeShow(id: number) {
+    if (!list.some((it) => it.id === id)) return;
+    list = list.filter((it) => it.id !== id);
+    emitUpdate();
+  }
+
+  // Take names from the list Home passes in. Only a new `list` may run this:
+  // an inline `$:` block would also re-run when a name is cleared, and copy
+  // the old name straight back from the not-yet-updated list.
+  function seedNames(items: any[]) {
+    for (const it of items) {
+      if (it.customName && !customNames[it.id]) customNames[it.id] = it.customName;
+    }
+    customNames = customNames;
+  }
+  $: seedNames(list);
 
   function overListItem(target: EventTarget): boolean {
     return (target as HTMLElement).closest('li') !== null;
@@ -416,14 +494,11 @@ $: {
     }
   }
 
-  // Generic scroll preservation across any reactive update
+  // Generic scroll preservation across any reactive update; restored at the
+  // top of the keep-in-view afterUpdate above.
   let _savedScroll = 0;
   beforeUpdate(() => {
     if (listEl) _savedScroll = listEl.scrollTop;
-  });
-
-  afterUpdate(() => {
-    if (listEl) listEl.scrollTop = _savedScroll;
   });
 
 
@@ -436,11 +511,14 @@ $: {
   }
 </style>
 
+<!-- From sm up the list starts where the header ends (68px, the same at
+     every width measured from 640 to 2560), level with the season row. -->
 <aside
   bind:this={sidebarEl}
-  class="fixed z-40 \
+  bind:clientWidth={width}
+  class="fixed {overShow ? 'z-[65]' : raised ? 'z-50' : 'z-40'} \
     right-0 \
-    top-0 sm:top-24 \
+    top-0 sm:top-[4.25rem] \
     bottom-0 \
     bg-base-200 p-3 rounded sm:rounded shadow-lg overflow-visible flex flex-col \
     w-full sm:w-[calc(12.5vw-1rem)] max-w-none sm:max-w-[24rem] \
@@ -484,9 +562,7 @@ $: {
     const fromGrid = dragIdx === -1; // true when dragging in from AnimeGrid
 
     if (fromGrid && $dragged) {
-      const idx = placeholder === -1 ? list.length : placeholder;
-      addItemAt($dragged, idx);
-      if (autoRename) openNameModal($dragged);
+      dropFromGrid(placeholder === -1 ? list.length : placeholder);
     } else if (!fromGrid && placeholder !== -1) {
       move(dragIdx, placeholder);
     }
@@ -499,9 +575,10 @@ $: {
   }}
 >
   <!-- Slide/hide handle shown on mobile. Appears as a small tab anchored to the
-       left edge of the sidebar. -->
+       left edge of the sidebar; z-10 because rows are positioned while a show
+       is being placed, and would otherwise cover it. -->
   <button
-    class="sm:hidden absolute left-0 top-1/2 -translate-y-1/2 bg-base-200 rounded-l px-3 py-6 shadow flex items-center justify-center min-w-[44px]"
+    class="sm:hidden absolute z-10 left-0 top-1/2 -translate-y-1/2 bg-base-200 rounded-l px-3 py-6 shadow flex items-center justify-center min-w-[44px]"
     title="Hide My List"
     on:click={hideSidebar}
     aria-label="Hide My List"
@@ -510,13 +587,13 @@ $: {
       <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
     </svg>
   </button>
-  <div class="flex items-start justify-between gap-2 mb-2">
-    <div class="flex-1 min-w-0">
-      <h3 class="text-lg font-bold leading-tight truncate">
-        {season} {year} - {user ?? 'Guest'}
-      </h3>
-      <div class="text-sm opacity-70">My List</div>
-    </div>
+  <!-- sm:pl-1.5: the aside has no left padding from sm up, so the title met
+       its edge once the pop-up raises the list as a box of its own. -->
+  <div class="mb-2 sm:pl-1.5">
+  <div class="flex items-start gap-2">
+    <h3 class="flex-1 min-w-0 text-lg font-bold leading-tight truncate">
+      {season} {year} - {user ?? 'Guest'}
+    </h3>
 
     <!-- Share button -->
     <button
@@ -531,50 +608,72 @@ $: {
     <span
       class="tooltip tooltip-left text-left whitespace-pre-line relative z-45"
       data-tip={`Drag series here from the main grid\nDouble-click an item in My List to change its title`}
+      data-list-help
     >
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        class="h-4 w-4 opacity-60 cursor-help"
-        fill="currentColor"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-      >
+      <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 opacity-60 cursor-help" fill="currentColor"
+        viewBox="0 0 24 24" aria-hidden="true">
         <path fill="none" d="M0 0h24v24H0z"/>
-        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10
-                 10-4.48 10-10S17.52 2 12 2zm0 18
-                 c-4.41 0-8-3.59-8-8s3.59-8 8-8
-                 8 3.59 8 8-3.59 8-8 8z"/>
+        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>
         <path d="M11 16h2v-2h-2v2zm0-4h2V7h-2v5z"/>
       </svg>
     </span>
   </div>
+  <!-- Full width, so Expand ranking lines up with the list's right edge
+       rather than stopping short of the share and help icons. The same
+       button as Randomize's Watched rail, so the two big views feel like
+       one feature; PC only, the big view needs the room left of the list. -->
+  <div class="flex items-center justify-between gap-2">
+    <!-- nowrap: the share image copies this box's measured width and draws the
+         text a little wider, which wrapped "My List" over the first show. -->
+    <span class="text-sm opacity-70 whitespace-nowrap" data-list-label>My List</span>
+    {#if $authToken}
+      <button type="button" class="hidden lg:inline-flex btn btn-xs btn-outline normal-case shrink-0"
+        data-list-expand data-share-hide disabled={!list.length}
+        on:click={() => dispatch('expand')}>Expand ranking</button>
+    {/if}
+  </div>
+  </div>
 
-  {#if $authToken}
-    <label class="flex items-center gap-2 text-sm mb-3 select-none cursor-pointer">
-      <input type="checkbox" class="checkbox checkbox-sm" bind:checked={autoRename} />
-      Prompt rename when adding
-    </label>
+  {#if placingId != null && list.some((it) => it.id === placingId)}
+    <p class="text-xs mb-2 sm:pl-1.5 text-base-content/70" data-share-hide data-placing-hint>Click the show it beats, or use the arrows.</p>
+  {:else if clickToAdd && list.length}
+    <p class="text-xs mb-2 sm:pl-1.5 text-base-content/70" data-share-hide data-click-to-add-hint>Click a show to add this one above it.</p>
   {/if}
 
   {#if list.length === 0}
     <div class="text-sm text-base-content/60">Drag series here</div>
   {:else}
-    <ul class="space-y-2 overflow-y-auto max-h-[calc(100vh-10rem)] pb-8" bind:this={listEl}>
+    <!-- -mr-3 pr-3: the list reaches the box's right edge, so its scrollbar
+         sits against the page's instead of 12px short of it; the rows keep
+         their width. -->
+    <ul class="space-y-2 overflow-y-auto max-h-[calc(100vh-10rem)] pt-2 {showLast ? 'pb-0' : 'pb-8'} -mr-3 pr-3" bind:this={listEl}>
       {#each list as item, i (item.id)}
         <!-- Placeholder before item -->
         {#if placeholder === i}
           <li class="h-3 bg-primary/40 rounded transition-all"></li>
         {/if}
 
+        <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions
+             A row click only places the pop-up's show; the keyboard path is
+             the arrow keys (Home) and the row's own title button. -->
         <li
           data-list-row={item.id}
+          data-open={item.id === openId ? '' : undefined}
+          data-placing={item.id === placingId ? '' : undefined}
           class={
-            `p-2 rounded text-sm shadow flex items-center gap-2 cursor-grab ` +
-            (customNames[item.id]
-              ? 'bg-primary/10 hover:bg-primary/20 '
-              : 'bg-base-100 ') +
+            `p-2 rounded text-sm shadow flex items-center gap-2 ` +
+            (item.id === placingId ? 'ring-2 ring-inset ring-primary bg-primary/20 ' : '') +
+            (item.id !== placingId && (clickToAdd || placingId != null)
+              ? "cursor-pointer relative before:content-[''] before:absolute before:inset-x-1 before:-top-[6px] before:h-1 before:rounded-full before:bg-primary before:opacity-0 hover:before:opacity-100 "
+              : 'cursor-grab ') +
+            (item.id === placingId
+              ? ''
+              : customNames[item.id]
+                ? 'bg-secondary/10 hover:bg-secondary/20 '
+                : 'bg-base-100 ') +
             (dragIdx === i && placeholder !== -1 ? 'invisible' : '')
           }
+          on:click={(e) => onRowClick(e, item)}
           draggable="true"
           on:dragstart={() => (dragIdx = i)}
           on:dragend={() => {
@@ -601,8 +700,7 @@ $: {
 
             const fromGrid = dragIdx === -1;
             if (fromGrid && $dragged) {
-              addItemAt($dragged, placeholder === -1 ? list.length : placeholder);
-              if (autoRename) openNameModal($dragged);
+              dropFromGrid(placeholder === -1 ? list.length : placeholder);
             } else if (!fromGrid && placeholder !== -1) {
               move(dragIdx, placeholder);
             }
@@ -629,19 +727,35 @@ $: {
             class="flex-1 whitespace-normal break-words force-wrap text-left bg-transparent p-0 border-none focus:outline-none"
             title={getItemTitle(item)}
             data-lang={$options.titleLanguage}
-            on:dblclick={() => openNameModal(item)}
+            on:dblclick={() => nameRow(item)}
             on:keydown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                openNameModal(item);
+                nameRow(item);
               }
             }}
           >
             {getItemTitle(item)}
           </button>
           {/key}
+          {#if item.id === placingId}
+            <span class="flex flex-col gap-0.5 shrink-0" data-share-hide>
+              <button class="btn btn-xs btn-square btn-outline btn-primary" aria-label="Move up" data-rank-up on:click|stopPropagation={() => nudge(-1)}>&#9650;</button>
+              <button class="btn btn-xs btn-square btn-outline btn-primary" aria-label="Move down" data-rank-down on:click|stopPropagation={() => nudge(1)}>&#9660;</button>
+            </span>
+          {/if}
         </li>
       {/each}
+
+      <!-- A click on a row means "in front of this one", so nothing else could
+           mean "last" - for placing and for click-to-add alike. -->
+      {#if showLast}
+        <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions
+             It stands in for the list's bottom padding (no gap above it, the
+             same 32px), so the blank under the last show is the same with the
+             pop-up open; its insert bar sits where the gap above a row's would. -->
+        <li class="!mt-0 h-8 cursor-pointer relative before:content-[''] before:absolute before:inset-x-1 before:top-[2px] before:h-1 before:rounded-full before:bg-primary before:opacity-0 hover:before:opacity-100" data-place-last data-share-hide title={clickToAdd ? 'Add it last' : 'Put it last'} on:click={placeLast}></li>
+      {/if}
 
       <!-- Placeholder at end -->
       {#if placeholder === list.length}
@@ -668,80 +782,3 @@ $: {
 
 
 
-<!-- Custom name modal (uses native <dialog>) -->
-<dialog
-  class="modal"
-  bind:this={modal}
-  on:cancel={closeModal}
-  on:close={() => (editingItem = null)}
->
-  {#if editingItem}
-    <div class="modal-box w-11/12 max-w-2xl">
-      <h3 class="font-bold text-lg mb-4">Set Custom Name</h3>
-
-      <div class="flex flex-col sm:flex-row gap-4">
-        {#if editingItem.coverImage?.extraLarge || editingItem.coverImage?.large || editingItem.coverImage?.medium}
-          <img
-            src={editingItem.coverImage?.extraLarge ?? editingItem.coverImage?.large ?? editingItem.coverImage?.medium}
-            alt={editingItem.title?.english ?? editingItem.title?.romaji}
-            class="w-40 h-auto rounded shadow hidden sm:block"
-          />
-        {/if}
-
-        <div class="flex-1 min-w-0">
-          <h4 class="font-semibold mb-1 truncate">
-            {editingItem.title?.english || editingItem.title?.romaji}
-          </h4>
-
-          {#if editingItem.description}
-            <div class="text-sm max-h-40 overflow-y-auto mb-4 whitespace-pre-wrap">
-              {@html DOMPurify.sanitize(editingItem.description)}
-            </div>
-          {/if}
-
-          <div class="form-control w-full">
-            <label class="label px-0 pb-1" for="watchlist-custom-name">
-              <span class="label-text">Custom name</span>
-            </label>
-            <input
-              id="watchlist-custom-name"
-              type="text"
-              placeholder="Enter name..."
-              bind:value={modalName}
-              class="input input-bordered w-full"
-              bind:this={nameInput}
-              data-bwignore
-              on:keydown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  saveName();
-                }
-              }}
-              on:keyup={(e) => {
-                // Prevent the bubbling Enter key from reopening modal
-                if (e.key === 'Enter') e.stopPropagation();
-              }}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div class="modal-action mt-6 flex items-center justify-between flex-wrap gap-3">
-        <button class="btn btn-error" on:click={removeEditingItem}>Remove from My List</button>
-
-        <div class="flex gap-2 ml-auto">
-          <button class="btn btn-ghost" on:click={closeModal}>Cancel</button>
-          <button class="btn btn-primary" on:click={saveName}>Save</button>
-        </div>
-      </div>
-    </div>
-    <!-- Click-outside-to-close: native <form method="dialog"> fills the
-         viewport area outside the modal-box; clicking it submits-as-dialog
-         which closes the <dialog> natively. State cleanup runs via the
-         on:close handler above. -->
-    <form method="dialog" class="modal-backdrop">
-      <button>close</button>
-    </form>
-  {/if}
-</dialog>
