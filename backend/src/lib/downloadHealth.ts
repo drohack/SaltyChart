@@ -31,6 +31,7 @@
  * restart, and a restart is precisely when someone asks "is it working now".
  */
 import prisma from '../db';
+import { setAppConfig } from './appConfig';
 import { alertAdmins } from './subtitleAlerts';
 
 const KEY = 'subtitleDownloadHealth';
@@ -136,11 +137,7 @@ async function read(): Promise<DownloadHealth> {
 
 async function write(h: DownloadHealth): Promise<void> {
   try {
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO "AppConfig" ("key", "value") VALUES (?, ?)
-       ON CONFLICT("key") DO UPDATE SET "value" = excluded."value"`,
-      KEY, JSON.stringify(h),
-    );
+    await setAppConfig(KEY, JSON.stringify(h));
   } catch (err) {
     console.warn('[subtitles] could not persist download health:', err);
   }

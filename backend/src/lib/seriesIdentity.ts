@@ -1,6 +1,8 @@
 import prisma from '../db';
 import type { IdentityFacts } from './entryStatus';
 import { tvdbIdForAnilist, tmdbRefForAnilist, anilistTvdbMapReady } from './anilistTvdbMap';
+import { AIR_DATE_TOLERANCE_MS } from './episodeMatch';
+import { classifyMatch, type MatchableSeries, type MatchTier } from './animeMatch';
 
 // ---------------------------------------------------------------------------
 // Which real series is this AniList entry?
@@ -158,25 +160,49 @@ function notifyIdentityChanged(anilistId: number): void {
   }
 }
 
+/**
+ * A stored row as the in-memory `Identity`. One definition for the boot loader
+ * and the writer, so the two cannot build the in-memory row differently.
+ * `candidates` is passed in parsed: the writer already holds them.
+ */
+function toIdentity(
+  r: {
+    tvdbId: string | null;
+    tmdbId: string | null;
+    tmdbKind: string | null;
+    source: string;
+    confirmed: boolean;
+    rejected: boolean;
+    pending: boolean;
+    matchedTitle: string | null;
+    note: string | null;
+    year: number | null;
+    resolverVersion?: number | null;
+  },
+  candidates: RemoteChoice[] | null
+): Identity {
+  return {
+    tvdbId: r.tvdbId ?? null,
+    tmdbId: r.tmdbId ?? null,
+    tmdbKind: (r.tmdbKind as 'tv' | 'movie' | null) ?? null,
+    source: (r.source === 'remote' ? 'remote' : 'manual'),
+    confirmed: !!r.confirmed,
+    rejected: !!r.rejected,
+    pending: !!r.pending,
+    matchedTitle: r.matchedTitle ?? null,
+    candidates,
+    note: r.note ?? null,
+    year: r.year ?? null,
+    resolverVersion: r.resolverVersion ?? null,
+  };
+}
+
 export async function loadIdentityOverrides(): Promise<void> {
   try {
     const rows = await prisma.seriesIdentity.findMany();
     const next = new Map<number, Identity>();
     for (const r of rows) {
-      next.set(r.anilistId, {
-        tvdbId: r.tvdbId ?? null,
-        tmdbId: r.tmdbId ?? null,
-        tmdbKind: (r.tmdbKind as 'tv' | 'movie' | null) ?? null,
-        source: (r.source === 'remote' ? 'remote' : 'manual'),
-        confirmed: !!r.confirmed,
-        rejected: !!r.rejected,
-        pending: !!r.pending,
-        matchedTitle: r.matchedTitle ?? null,
-        candidates: parseCandidates(r.candidates),
-        note: r.note ?? null,
-        year: r.year ?? null,
-        resolverVersion: (r as { resolverVersion?: number | null }).resolverVersion ?? null,
-      });
+      next.set(r.anilistId, toIdentity(r, parseCandidates(r.candidates)));
     }
     _overrides = next;
     _loaded = true;
@@ -227,21 +253,9 @@ export function resolveIdentity(anilistId: number): Identity {
   const tvdbId = tvdbIdForAnilist(anilistId);
   const tmdb = tmdbRefForAnilist(anilistId);
   if (!tvdbId && !tmdb) return NONE;
-  return {
-    tvdbId,
-    tmdbId: tmdb?.id ?? null,
-    tmdbKind: tmdb?.kind ?? null,
-    source: 'map',
-    confirmed: false,
-    rejected: false,
-    pending: false,
-    matchedTitle: null,
-    candidates: null,
-    note: null,
-    year: null,
-    // The map isn't a stored decision, so there is nothing to re-grade.
-    resolverVersion: null,
-  };
+  // NONE's `resolverVersion: null` holds here too: the map isn't a stored
+  // decision, so there is nothing to re-grade.
+  return { ...NONE, tvdbId, tmdbId: tmdb?.id ?? null, tmdbKind: tmdb?.kind ?? null, source: 'map' };
 }
 
 /** Stored as JSON; a malformed row must degrade to "no options", never throw. */
@@ -268,22 +282,7 @@ export function identityReady(): boolean {
   return _loaded && anilistTvdbMapReady();
 }
 
-export async function setIdentityOverride(input: {
-  anilistId: number;
-  tvdbId?: string | null;
-  tmdbId?: string | null;
-  tmdbKind?: 'tv' | 'movie' | null;
-  confirmed?: boolean;
-  rejected?: boolean;
-  pending?: boolean;
-  matchedTitle?: string | null;
-  candidates?: RemoteChoice[] | null;
-  note?: string | null;
-  /** Release year from the source that named the identity. Display only. */
-  year?: number | null;
-  /** Who wrote it: a human on /admin/matching, or the background resolver. */
-  source?: 'manual' | 'remote';
-}): Promise<Identity> {
+export async function setIdentityOverride(input: IdentityPatch): Promise<Identity> {
   const data = {
     tvdbId: input.tvdbId ?? null,
     tmdbId: input.tmdbId ?? null,
@@ -306,20 +305,7 @@ export async function setIdentityOverride(input: {
     update: data,
     create: { anilistId: input.anilistId, ...data },
   });
-  const identity: Identity = {
-    tvdbId: data.tvdbId,
-    tmdbId: data.tmdbId,
-    tmdbKind: data.tmdbKind,
-    source: data.source as 'manual' | 'remote',
-    confirmed: data.confirmed,
-    rejected: data.rejected,
-    pending: data.pending,
-    matchedTitle: data.matchedTitle,
-    candidates: input.candidates ?? null,
-    note: data.note,
-    year: data.year,
-    resolverVersion: data.resolverVersion,
-  };
+  const identity = toIdentity(data, input.candidates ?? null);
   _overrides.set(input.anilistId, identity);
   notifyIdentityChanged(input.anilistId);
   return identity;
@@ -337,7 +323,9 @@ export interface IdentityPatch {
   matchedTitle?: string | null;
   candidates?: RemoteChoice[] | null;
   note?: string | null;
+  /** Release year from the source that named the identity. Display only. */
   year?: number | null;
+  /** Who wrote it: a human on /admin/matching, or the background resolver. */
   source?: 'manual' | 'remote';
 }
 
@@ -478,12 +466,6 @@ export type MatchGrade =
   | 'none';
 
 /**
- * 31 days - the same gap as `AIR_DATE_TOLERANCE_MS`. Correct matches land 0-31d
- * from the entry's premiere and wrong ones 62d and out, with nothing between.
- */
-export const CANDIDATE_TOLERANCE_MS = 31 * 86_400_000;
-
-/**
  * Did the entry's own premiere date SEPARATE a multi-candidate row?
  *
  * `/admin/matching` queues every row carrying more than one candidate, and that
@@ -533,7 +515,9 @@ export function dateSettlesCandidates(
     // An undated sibling settles nothing: "we do not know when it aired" is not
     // evidence against it, and reading it as such is the `unknown` mistake.
     if (!Number.isFinite(prem)) return false;
-    if (Math.abs(prem - airDateMs) > CANDIDATE_TOLERANCE_MS) continue;
+    // Correct matches land 0-31d from the entry's premiere and wrong ones 62d
+    // and out, with nothing between.
+    if (Math.abs(prem - airDateMs) > AIR_DATE_TOLERANCE_MS) continue;
     if (winner) return false;
     winner = c;
   }
@@ -622,6 +606,57 @@ export function isIdConfident(identity: Identity): boolean {
   if (identity.rejected) return true;
   const grade = matchGrade(identity);
   return grade === 'confirmed' || grade === 'adminOverride' || grade === 'map' || grade === 'dateVerified';
+}
+
+/**
+ * May a miss on this identity's id END the lookup (`matchSeries`'s
+ * `idIsAuthoritative`)?
+ *
+ * A resolver guess is positive-only: it may add a Watch button, never take one
+ * away. Only the community map, a human's row and a confirmed resolver row
+ * carry negative evidence. One definition, because availability, the admin
+ * page's per-row tier and the sweep's all-seasons tally must agree.
+ */
+export function idIsAuthoritative(identity: Identity): boolean {
+  return identity.source !== 'remote' || identity.confirmed;
+}
+
+/**
+ * Is this a resolver id nothing has vouched for - the Watch pop-up's
+ * `unverified` badge?
+ *
+ * Date-verified rows are NOT flagged: /admin/matching renders them
+ * green-verified, and a warning that fires on the ordinary case is a warning
+ * nobody reads.
+ */
+export function isUnverifiedGuess(identity: Identity): boolean {
+  return identity.source === 'remote' && !identity.confirmed && !isDateVerified(identity.note);
+}
+
+/**
+ * Which `classifyMatch` bucket an entry falls in, judged on its resolved
+ * identity. /identity/resolve's per-row tier and the sweep's all-seasons tally
+ * both ask through here, so the two scopes reconcile by construction.
+ */
+export function classifyIdentity(
+  anilistId: number,
+  titles: string[],
+  library: MatchableSeries[],
+  heldFilmTmdbIds: ReadonlySet<string>
+): MatchTier {
+  const i = resolveIdentity(anilistId);
+  return classifyMatch(
+    {
+      tvdbId: i.tvdbId,
+      tmdbId: i.tmdbId,
+      tmdbKind: i.tmdbKind,
+      titles,
+      idIsAuthoritative: idIsAuthoritative(i),
+      rejected: i.rejected,
+    },
+    library,
+    heldFilmTmdbIds
+  );
 }
 
 /**

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { exportJpeg } from '../lib/shareImage';
   import { options } from '../stores/options';
   export let list: any[] = [];
   // Season & year of the current list (e.g. "SPRING", 2025)
@@ -7,16 +8,16 @@
   // Current user's display name (nullable when not logged in)
   export let user: string | null = null;
 import { dragged } from '../stores/drag';
-import { authToken } from '../stores/auth';
-import { titleIn } from '../lib/titles';
+import { displayTitle } from '../lib/titles';
 import PlacingArrows from './PlacingArrows.svelte';
 /**
  * The row's name. `customNames` alone, not `item.customName`: it is seeded
  * from the list's names (`seedNames`) and holds every edit since, including
- * a name just emptied, which must show the series name again.
+ * a name just emptied, which must show the series name again. The names and
+ * the language are arguments so the template re-renders when either changes.
  */
-function getItemTitle(item: any): string {
-  return customNames[item.id] || titleIn(item.title, $options.titleLanguage);
+function getItemTitle(item: any, names: Record<number, string>, lang: string): string {
+  return displayTitle({ customName: names[item.id], title: item.title }, lang);
 }
 
 import { createEventDispatcher } from 'svelte';
@@ -32,13 +33,10 @@ import { insertAt, moveIndex, nudgeTarget } from '../lib/rankPlacement';
 // phone.
 //
 // Below the `sm` breakpoint this <aside> is `w-full`, so an open sidebar covers
-// the entire viewport and the grid is unreachable. It used to default to `false`
-// unconditionally, which meant every fresh page load on a phone landed on a
-// full-screen list - and because the flag was component-local, dismissing it
-// only lasted until the next reload. Home owns it now (`bind:collapsed`) and
-// persists the choice per user; the default here matches the breakpoint the
-// component's own classes key off.
-export let collapsed = typeof window !== 'undefined' && window.innerWidth < 640;
+// the entire viewport and the grid is unreachable. Home owns the flag
+// (`bind:collapsed`): it picks the phone-width default and persists the
+// viewer's choice per user, so this default is never used.
+export let collapsed = false;
 
 // Home's show pop-up covers everything left of this column, so it needs the
 // column's width - and while it (or the expanded ranking) is open the list is
@@ -121,7 +119,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
     // Target the <ul> inside the clone for sizing tweaks
     const ul = workEl.querySelector('ul');
     if (!ul) {
-      workEl.remove();
+      wrapper.remove();
       return;
     }
 
@@ -168,7 +166,6 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
 
     // Hide the share button itself so it doesn't appear in the capture
     const shareBtn = workEl.querySelector('[data-share-btn]') as HTMLElement | null;
-    const btnDisplay = shareBtn?.style.display ?? '';
     if (shareBtn) shareBtn.style.display = 'none';
 
     // The pop-up's placing aids are for the screen, not the picture.
@@ -178,100 +175,55 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
       el.classList.add('bg-base-100');
     });
 
-    // Eliminate possible scrollbars inside the list.
-    ul.style.overflowY = 'visible';
-    ul.style.overflowX = 'visible';
-    ul.style.maxHeight = 'none';
-    ul.style.height = 'auto';
-
     // Re-compute height now that width is fixed.
     workEl.style.height = `${workEl.scrollHeight}px`;
 
-    // Declared before the try so the finally block can always restore/clean up
-    // even if an early await (e.g. the dynamic import) throws - otherwise the
-    // finally itself throws a ReferenceError and leaks the off-screen clone.
-    let posters: HTMLImageElement[] = [];
-    let posterDisplay: string[] = [];
-    let borderFix: HTMLStyleElement | null = null;
-    let items: HTMLLIElement[] = [];
-    let itemBorders: string[] = [];
-
     try {
-      // Lazy-load dom-to-image-more only when the user clicks Share so it
-      // doesn't bloat the initial bundle. Bundled locally (previously CDN).
-      const domToImageMod = await import('dom-to-image-more');
-      // The library exports its API both as default and as named exports. We
-      // normalise so `toJpeg` is always available regardless of the bundle
-      // format.
-      const toJpeg = (domToImageMod.toJpeg ?? domToImageMod.default?.toJpeg) as (
-        node: HTMLElement,
-        opts: any
-      ) => Promise<string>;
-      // Ensure we capture from the very top so the heading is fully visible.
-      workEl.scrollTop = 0;
+      await exportJpeg(wrapper, {
+        title: 'My Anime List',
+        alt: 'My List',
+        prepare: async () => {
+          // Ensure we capture from the very top so the heading is fully visible.
+          workEl.scrollTop = 0;
 
-      // Determine background colour to use for the capture (fallback to first
-      // list item's background if the sidebar is transparent).
-      const firstItem = workEl.querySelector('li');
-      const bgOverride = firstItem
-        ? getComputedStyle(firstItem).backgroundColor || '#ffffff'
-        : '#ffffff';
+          // Determine background colour to use for the capture (fallback to first
+          // list item's background if the sidebar is transparent).
+          const firstItem = workEl.querySelector('li');
+          const bg = firstItem
+            ? getComputedStyle(firstItem).backgroundColor || '#ffffff'
+            : '#ffffff';
 
-      // Measure wrapper to include any box-shadow/padding adjustments
-      await tick();
-      let { width: captureWidth, height: captureHeight } = wrapper.getBoundingClientRect();
+          // Measure wrapper to include any box-shadow/padding adjustments
+          await tick();
+          let { width, height } = wrapper.getBoundingClientRect();
 
-      // Add 2-px safety buffer so nothing is clipped on the right.
-      captureWidth += 2;
-      wrapper.style.width = `${captureWidth}px`;
-      wrapper.style.height = `${captureHeight}px`;
+          // Add 2-px safety buffer so nothing is clipped on the right.
+          width += 2;
+          wrapper.style.width = `${width}px`;
+          wrapper.style.height = `${height}px`;
 
-      // heading line-height already adjusted earlier on clone; do not touch
-      // original sidebar.
+          // Hide poster <img> elements to avoid a CORS-tainted canvas (remote
+          // images cause the captured canvas to be cleared, resulting in a blank
+          // white output).
+          workEl.querySelectorAll('img').forEach((p) => (p.style.display = 'none'));
 
-      // Temporarily hide poster <img> elements to avoid CORS-tainted canvas
-      // (remote images cause the captured canvas to be cleared, resulting in
-      // a blank white output). They are restored in the finally block.
-      posters = Array.from(workEl.querySelectorAll('img'));
-      posterDisplay = posters.map((p) => p.style.display);
-      posters.forEach((p) => (p.style.display = 'none'));
+          // A style element that forces all borders transparent so dom-to-image
+          // doesn't fall back to white when CSS variables are lost.
+          const borderFix = document.createElement('style');
+          borderFix.textContent = '*{border-color:transparent !important;}';
+          workEl.prepend(borderFix);
 
-      // Add a temporary style element that forces all borders transparent so
-      // dom-to-image doesn't fall back to white when CSS variables are lost.
-      borderFix = document.createElement('style');
-      borderFix.textContent = '*{border-color:transparent !important;}';
-      workEl.prepend(borderFix);
+          // Remove list-item borders-they render as white lines in the exported
+          // image because CSS variables aren't resolved in the cloned DOM.
+          workEl.querySelectorAll('li').forEach((it) => (it.style.border = 'none'));
 
-      // Remove list-item borders-they render as white lines in the exported
-      // image because CSS variables aren't resolved in the cloned DOM.
-      items = Array.from(workEl.querySelectorAll('li'));
-      itemBorders = items.map((it) => it.style.border);
-      items.forEach((it) => (it.style.border = 'none'));
-
-      const dataUrl = await toJpeg(wrapper, {
-        bgcolor: bgOverride,
-        quality: 0.95,
-        cacheBust: true,
-        pixelRatio: 2,
-        width: captureWidth,
-        height: captureHeight
+          return { bg, width, height };
+        }
       });
-
-      const w = window.open();
-      if (w) {
-        // Write a complete HTML document so the browser renders the image
-        // immediately instead of keeping a blank about:blank page.
-        w.document.open();
-        w.document.write(`<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><title>My Anime List</title><style>html,body{margin:0;padding:0;display:flex;justify-content:center;align-items:center;height:100vh;background:#fff} img{max-width:100vw;max-height:100vh;width:auto;height:auto}</style></head><body><img src=\"${dataUrl}\" alt=\"My List\" /></body></html>`);
-        w.document.close();
-      }
     } catch (e) {
       console.error('Failed to export list', e);
     } finally {
-      posters.forEach((p, idx) => (p.style.display = posterDisplay[idx]));
-      borderFix?.remove();
-      // restore list-item borders in clone (redundant but safe)
-      items.forEach((it, idx) => (it.style.border = itemBorders[idx]));
+      // Everything above changed only the clone, which goes with the wrapper.
       wrapper.remove();
     }
   }
@@ -349,8 +301,9 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
   let lastNudgeAt = 0;
   const NUDGE_GUARD_MS = 500;
 
+  $: placingInList = placingId != null && list.some((it) => it.id === placingId);
   /** The click target under the last row: "add it last" or "put it last". */
-  $: showLast = clickToAdd || (placingId != null && list.some((it) => it.id === placingId));
+  $: showLast = clickToAdd || placingInList;
 
   export function nudge(d: number) {
     const i = list.findIndex((it) => it.id === placingId);
@@ -624,15 +577,13 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
     <!-- nowrap: the share image copies this box's measured width and draws the
          text a little wider, which wrapped "My List" over the first show. -->
     <span class="text-sm opacity-70 whitespace-nowrap" data-list-label>My List</span>
-    {#if $authToken}
-      <button type="button" class="hidden lg:inline-flex btn btn-xs btn-outline normal-case shrink-0"
-        data-list-expand data-share-hide disabled={!list.length}
-        on:click={() => dispatch('expand')}>Expand ranking</button>
-    {/if}
+    <button type="button" class="hidden lg:inline-flex btn btn-xs btn-outline normal-case shrink-0"
+      data-list-expand data-share-hide disabled={!list.length}
+      on:click={() => dispatch('expand')}>Expand ranking</button>
   </div>
   </div>
 
-  {#if placingId != null && list.some((it) => it.id === placingId)}
+  {#if placingInList}
     <p class="text-xs mb-2 sm:pl-1.5 text-base-content/70" data-share-hide data-placing-hint>Click the show it beats, or use the arrows.</p>
   {:else if clickToAdd && list.length}
     <p class="text-xs mb-2 sm:pl-1.5 text-base-content/70" data-share-hide data-click-to-add-hint>Click a show to add this one above it.</p>
@@ -680,31 +631,10 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
             stopAutoScroll();
           }}
           on:dragover={(e) => {
+            // The edge auto-scroll and the drop itself are the <aside>'s
+            // handlers, which this event bubbles to.
             e.preventDefault();
             placeholder = calcPlaceholder(e.currentTarget, e.clientY, i);
-
-            // auto scroll when hovering list item near edges
-            if (listEl) {
-              const rect = listEl.getBoundingClientRect();
-              const y = e.clientY;
-              let dir = 0;
-              if (y < rect.top + EDGE_PX) dir = -1;
-              else if (y > rect.bottom - EDGE_PX) dir = 1;
-              startAutoScroll(dir);
-            }
-          }}
-          on:drop={(e) => {
-            e.preventDefault();
-
-            const fromGrid = dragIdx === -1;
-            if (fromGrid && $dragged) {
-              dropFromGrid(placeholder === -1 ? list.length : placeholder);
-            } else if (!fromGrid && placeholder !== -1) {
-              move(dragIdx, placeholder);
-            }
-
-            dragIdx = -1;
-            placeholder = -1;
           }}>
           <!-- Material 'grip-vertical' icon (six dots) to match Copy/Settings icons -->
           <svg
@@ -719,11 +649,10 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
             <path d="M10 4a2 2 0 11-4 0 2 2 0 014 0zm0 8a2 2 0 11-4 0 2 2 0 014 0zm-2 8a2 2 0 100-4 2 2 0 000 4zm8-16a2 2 0 114 0 2 2 0 01-4 0zm0 8a2 2 0 114 0 2 2 0 01-4 0zm2 8a2 2 0 100-4 2 2 0 000 4z" />
           </svg>
 
-          {#key $options.titleLanguage + '-' + item.id}
           <button
             type="button"
             class="flex-1 whitespace-normal break-words force-wrap text-left bg-transparent p-0 border-none focus:outline-none"
-            title={getItemTitle(item)}
+            title={getItemTitle(item, customNames, $options.titleLanguage)}
             data-lang={$options.titleLanguage}
             on:dblclick={() => nameRow(item)}
             on:keydown={(e) => {
@@ -733,9 +662,8 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
               }
             }}
           >
-            {getItemTitle(item)}
+            {getItemTitle(item, customNames, $options.titleLanguage)}
           </button>
-          {/key}
           {#if item.id === placingId}
             <PlacingArrows on:nudge={(e) => nudge(e.detail)} />
           {/if}

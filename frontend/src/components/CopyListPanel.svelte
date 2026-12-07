@@ -6,7 +6,8 @@
   import { createEventDispatcher } from 'svelte';
   import { options } from '../stores/options';
   import { apiFetch, apiJson, QUICK, ApiError } from '../lib/remote';
-  import { buildCopiedList, defaultMain, type AccountList } from '../lib/copyList';
+  import { buildCopiedList, byCount as compareByCount, defaultMain, type AccountList } from '../lib/copyList';
+  import { titleIn } from '../lib/titles';
   import LoadingSpinner from './LoadingSpinner.svelte';
 
   export let season: string;
@@ -14,6 +15,8 @@
   export let anime: any[] = [];
   export let token: string;
   export let self: string | null = null;
+  /** Who has a list for a season - Randomize's read, shared with its nickname auto-check. */
+  export let usersWithRatings: (season: string, year: number) => Promise<string[]>;
 
   const dispatch = createEventDispatcher<{ copied: void }>();
 
@@ -38,10 +41,7 @@
     loadError = '';
     saveError = '';
     try {
-      const names = await apiJson<string[]>(
-        `/api/list/users-with-ratings?season=${s}&year=${y}`, {},
-        { timeoutMs: QUICK, label: 'copy list users' }
-      );
+      const names = await usersWithRatings(s, y);
       const others = names.filter((n) => n !== self);
       const fetched = await Promise.all(others.map(async (user) => {
         try {
@@ -74,25 +74,19 @@
     }
   }
 
-  $: byCount = [...lists].sort((a, b) => b.entries.length - a.entries.length || a.user.localeCompare(b.user));
-  $: copied = mainUser ? buildCopiedList(lists, mainUser, excluded) : { items: [], bonus: [] };
+  $: byCount = [...lists].sort(compareByCount);
+  $: copied = mainUser ? buildCopiedList(lists, mainUser, excluded) : { items: [], bonus: [], fromMain: 0 };
   // The footer says where the total comes from, because with many accounts the
   // extras' checkboxes scroll out of view - and they are part of the copy.
-  $: fromMain = mainUser ? copied.items.length - copied.bonus
-      .filter((b) => !excluded.has(b.user)).reduce((n, b) => n + b.mediaIds.length, 0) : 0;
   $: extraUsers = copied.bonus.filter((b) => !excluded.has(b.user)).length;
-  $: split = `${fromMain} from ${mainUser}` + (extraUsers
-    ? ` + ${copied.items.length - fromMain} from ${extraUsers} other${extraUsers === 1 ? '' : 's'}`
+  $: split = `${copied.fromMain} from ${mainUser}` + (extraUsers
+    ? ` + ${copied.items.length - copied.fromMain} from ${extraUsers} other${extraUsers === 1 ? '' : 's'}`
     : '');
 
   $: titleById = new Map(anime.map((a) => [a.id, a]));
-  function titleFor(id: number, lang: string): string | null {
+  function titleFor(id: number, lang: string): string {
     const a = titleById.get(id);
-    if (!a) return null;
-    const t = a.title ?? {};
-    if (lang === 'ROMAJI') return t.romaji || t.english || t.native || null;
-    if (lang === 'NATIVE') return t.native || t.english || t.romaji || null;
-    return t.english || t.romaji || t.native || null;
+    return a ? titleIn(a.title, lang) : '';
   }
   // A show the season data doesn't have still copies; it just can't be named.
   // Long lists name the first few and say how many follow, with a toggle for

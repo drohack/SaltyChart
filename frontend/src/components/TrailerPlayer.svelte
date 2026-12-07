@@ -7,6 +7,7 @@ import { onMount, onDestroy } from 'svelte';
 import { fade } from 'svelte/transition';
 import { options } from '../stores/options';
 import SubtitleSettings from './SubtitleSettings.svelte';
+import { hexToRgb, textBorderStyle } from '../lib/subtitleStyle';
 
   export let videoId: string;
   export let mediaId: number | undefined = undefined;
@@ -18,22 +19,6 @@ import SubtitleSettings from './SubtitleSettings.svelte';
   export let prefetchComplete: boolean = false;
   /** Overrides the viewer's autoplay option; null follows it. */
   export let autoplay: boolean | null = null;
-
-  function hexToRgb(hex: string): string {
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    return `${r}, ${g}, ${b}`;
-  }
-
-  function textBorderStyle(border: string): string {
-    if (border === 'light') return 'text-shadow: 1px 1px 1px rgba(0,0,0,0.5), -1px -1px 1px rgba(0,0,0,0.5);';
-    if (border === 'medium') return 'text-shadow: 1px 1px 2px rgba(0,0,0,0.8), -1px -1px 2px rgba(0,0,0,0.8), 0 0 4px rgba(0,0,0,0.5);';
-    if (border === 'heavy') return 'text-shadow: 2px 2px 4px #000, -2px -2px 4px #000, 0 0 6px rgba(0,0,0,0.9);';
-    if (border === 'drop-shadow') return 'text-shadow: 3px 3px 4px rgba(0,0,0,0.9);';
-    if (border === 'glow') return 'text-shadow: 0 0 6px rgba(255,255,255,0.8), 0 0 12px rgba(255,255,255,0.4);';
-    return '';
-  }
 
   // The video this player was opened for; cleared on destroy so a late
   // /check answer for it is dropped.
@@ -211,6 +196,11 @@ import SubtitleSettings from './SubtitleSettings.svelte';
   }
 
 
+  // The status and error chips keep the chrome on screen while they show.
+  $: statusChip = translationLoading && subtitlesVisible && checkResolved;
+  $: errorChip = !!translationError && subtitlesVisible;
+  $: chromeShown = controlsVisible || statusChip || errorChip;
+
   function showControls() {
     controlsVisible = true;
     if (controlsFadeTimer) clearTimeout(controlsFadeTimer);
@@ -262,13 +252,7 @@ import SubtitleSettings from './SubtitleSettings.svelte';
       new Promise<null>(resolve => setTimeout(() => resolve(null), 150))
     ]);
 
-    if (precheck) {
-      hasEnglishSubs = !!precheck.hasEnglish;
-      if (precheck.hasEnglish || precheck.subtitlesDisabled || precheck.hasBurnedInSubs) {
-        subtitlesVisible = false;
-      }
-      checkResolved = true;
-    }
+    if (precheck) applyCheckState(precheck);
 
     modal = id;
 
@@ -281,21 +265,24 @@ import SubtitleSettings from './SubtitleSettings.svelte';
     }
   }
 
-  /** A /check answer that arrived after the player opened. */
-  function applyCheck(id: string, data: any) {
-    if (modal !== id || !data) { checkResolved = true; return; }
+  /** What a /check answer means for this player's subtitle state. */
+  function applyCheckState(data: any) {
     hasEnglishSubs = !!data.hasEnglish;
     if (data.hasEnglish || data.subtitlesDisabled || data.hasBurnedInSubs) {
       subtitlesVisible = false;
     }
-    if (data.hasEnglish && iframeElement?.contentWindow) {
-      const win = iframeElement.contentWindow!;
-      win.postMessage(JSON.stringify({ event: 'command', func: 'loadModule', args: ['captions'] }), '*');
-      win.postMessage(JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', { languageCode: 'en' }] }), '*');
-      win.postMessage(JSON.stringify({ event: 'command', func: 'setOption', args: ['cc', 'track', { languageCode: 'en' }] }), '*');
-    }
-    if (data.hasEnglish) prefetchedSubs.set(id, true);
     checkResolved = true;
+  }
+
+  /** A /check answer that arrived after the player opened. */
+  function applyCheck(id: string, data: any) {
+    if (modal !== id || !data) { checkResolved = true; return; }
+    applyCheckState(data);
+    if (data.hasEnglish) {
+      yt('loadModule', ['captions']);
+      enforceCaptions();
+      prefetchedSubs.set(id, true);
+    }
   }
 
   /**
@@ -338,6 +325,19 @@ import SubtitleSettings from './SubtitleSettings.svelte';
     translationError = msg;
     if (_translationErrorTimer) clearTimeout(_translationErrorTimer);
     _translationErrorTimer = setTimeout(() => { translationError = null; }, 6000);
+  }
+
+  /**
+   * Persist this video's subtitle on/off for all future viewers. No token, on
+   * purpose: the CC toggle is guest-facing and the route is unauthenticated.
+   */
+  function saveDismissed() {
+    if (!modal) return;
+    fetch(`/api/translate/dismiss?videoId=${modal}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ disabled: !subtitlesVisible }),
+    }).catch(() => {});
   }
 
   function clearTranslationError() {
@@ -478,6 +478,21 @@ import SubtitleSettings from './SubtitleSettings.svelte';
 
   let iframeElement: HTMLIFrameElement | null = null;
 
+  /** One command to the YouTube iframe API; nothing when the frame is gone. */
+  function yt(func: string, args: unknown[] = []) {
+    iframeElement?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args }), '*');
+  }
+
+  /** YouTube's English CC when /check found it; otherwise no YouTube captions at all. */
+  function enforceCaptions() {
+    if (hasEnglishSubs) {
+      yt('setOption', ['captions', 'track', { languageCode: 'en' }]);
+      yt('setOption', ['cc', 'track', { languageCode: 'en' }]);
+    } else {
+      yt('unloadModule', ['captions']);
+    }
+  }
+
   /**
    * Listen for messages from the YouTube iframe.
    * Handles caption setup AND captures currentTime for subtitle sync.
@@ -492,13 +507,10 @@ import SubtitleSettings from './SubtitleSettings.svelte';
       }
       // onReady: subscribe to events and immediately suppress captions
       if (data.event === 'onReady') {
-        const win = iframeElement!.contentWindow!;
-        win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onApiChange'] }), '*');
-        win.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), '*');
+        yt('addEventListener', ['onApiChange']);
+        yt('addEventListener', ['onStateChange']);
         // Kill captions immediately on ready - before onApiChange fires
-        if (!hasEnglishSubs) {
-          win.postMessage(JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'] }), '*');
-        }
+        if (!hasEnglishSubs) yt('unloadModule', ['captions']);
       }
       // Track play/pause state
       if (data.event === 'onStateChange') {
@@ -513,28 +525,12 @@ import SubtitleSettings from './SubtitleSettings.svelte';
         }
         if (data.info === 2) { videoPlaying = false; showControls(); } // PAUSED
         // On play: enforce caption state (safety net for re-plays)
-        if (data.info === 1) {
-          const win = iframeElement!.contentWindow!;
-          if (hasEnglishSubs) {
-            win.postMessage(JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', { languageCode: 'en' }] }), '*');
-            win.postMessage(JSON.stringify({ event: 'command', func: 'setOption', args: ['cc', 'track', { languageCode: 'en' }] }), '*');
-          } else {
-            win.postMessage(JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'] }), '*');
-          }
-        }
+        if (data.info === 1) enforceCaptions();
       }
       // onApiChange: fires early (before /check resolves), so hasEnglishSubs is
       // false -> unloadModule kills any Japanese auto-captions immediately.
       // When /check later confirms English subs, the check handler re-enables them.
-      if (data.event === 'onApiChange') {
-        const win = iframeElement!.contentWindow!;
-        if (hasEnglishSubs) {
-          win.postMessage(JSON.stringify({ event: 'command', func: 'setOption', args: ['captions', 'track', { languageCode: 'en' }] }), '*');
-          win.postMessage(JSON.stringify({ event: 'command', func: 'setOption', args: ['cc', 'track', { languageCode: 'en' }] }), '*');
-        } else {
-          win.postMessage(JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'] }), '*');
-        }
-      }
+      if (data.event === 'onApiChange') enforceCaptions();
       // Primary time source: YouTube's currentTime from infoDelivery (~250ms intervals).
       // Captured during translationLoading too so the first tick has accurate time.
       if (data.event === 'infoDelivery' && data.info?.currentTime !== undefined && (translating || translationLoading)) {
@@ -562,12 +558,12 @@ import SubtitleSettings from './SubtitleSettings.svelte';
   /** Pause the trailer; true when it was playing, so the caller resumes only what it paused. */
   export function pause(): boolean {
     const wasPlaying = videoPlaying;
-    iframeElement?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+    yt('pauseVideo');
     return wasPlaying;
   }
 
   export function play(): void {
-    iframeElement?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+    yt('playVideo');
   }
 
   onMount(() => { openModal(videoId, mediaId); });
@@ -658,17 +654,17 @@ import SubtitleSettings from './SubtitleSettings.svelte';
       on:mouseenter={showControls}
       on:mousemove={showControls}
       on:mouseleave={() => { if (videoPlaying) showControls(); }}
-      class:opacity-0={!controlsVisible && !(translationLoading && subtitlesVisible && checkResolved) && !(translationError && subtitlesVisible)}
-      class:opacity-100={controlsVisible || (translationLoading && subtitlesVisible && checkResolved) || (translationError && subtitlesVisible)}
+      class:opacity-0={!chromeShown}
+      class:opacity-100={chromeShown}
       style="transition: opacity 0.75s ease-out; {controlsVisible ? 'transition-duration: 0s;' : ''}"
     >
       {#if !hasEnglishSubs}
-      {#if translationLoading && subtitlesVisible && checkResolved}
+      {#if statusChip}
         <div class="flex items-center gap-2 bg-black/60 text-white text-sm px-3 py-1.5 rounded">
           <span class="loading loading-spinner loading-sm"></span>
           {translationStatus}
         </div>
-      {:else if translationError && subtitlesVisible}
+      {:else if errorChip}
         <div
           class="flex items-center gap-2 bg-black/60 text-white text-sm px-3 py-1.5 rounded"
           data-translation-error
@@ -680,14 +676,7 @@ import SubtitleSettings from './SubtitleSettings.svelte';
         class="flex items-center gap-1 bg-black/60 text-white text-sm px-2 py-1.5 rounded hover:bg-black/80 transition-colors relative"
         on:click|stopPropagation={() => {
           subtitlesVisible = !subtitlesVisible;
-          // Persist dismiss state for all future users (no auth required)
-          if (modal) {
-            fetch(`/api/translate/dismiss?videoId=${modal}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ disabled: !subtitlesVisible }),
-            }).catch(() => {});
-          }
+          saveDismissed();
         }}
         title={subtitlesVisible ? 'Hide subtitles' : 'Show subtitles'}
       >
@@ -716,10 +705,9 @@ import SubtitleSettings from './SubtitleSettings.svelte';
   <!-- Subtitle settings panel -->
   {#if subtitleSettingsOpen}
     <SubtitleSettings
-      videoId={modal}
       {subtitlesVisible}
       on:close={() => { subtitleSettingsOpen = false; }}
-      on:toggleVideo={(e) => { subtitlesVisible = e.detail.visible; }}
+      on:toggleVideo={(e) => { subtitlesVisible = e.detail.visible; saveDismissed(); }}
     />
   {/if}
 
@@ -736,7 +724,6 @@ import SubtitleSettings from './SubtitleSettings.svelte';
          whole width to shrink-to-fit against, and `max-width` finally
          means what it says. -->
     <div
-      bind:this={subtitleLayer}
       use:promoteWhileYouTubeFullscreen
       class="sc-cue-layer absolute left-0 right-0 flex justify-center pointer-events-none z-10"
       style="bottom: {$options.subtitlePrefs.position * subPosScale}px;"

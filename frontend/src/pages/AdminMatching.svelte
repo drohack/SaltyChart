@@ -10,12 +10,16 @@
   import {
     LEVEL,
     CODE_HEADING,
+    anilistDateToMs,
     byLevel,
     chipMatches,
-    needsAttention as isAttention,
+    countChips,
     type Chip,
     type EntryStatus,
   } from '../lib/entryStatus';
+  import type { Proposed, Rejected } from '../lib/sonarrReport';
+  import { ago, inAbout } from '../lib/time';
+  import { SEASONS, computeInitialSeason, type Season } from '../lib/seasons';
 
   /**
    * Review and correct how AniList entries resolve to the library.
@@ -70,9 +74,6 @@
    *    ids, so "typed" must mean "changed").
    */
 
-  const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'] as const;
-  const now = new Date();
-
   /**
    * How far ahead to look before this page switches to the coming season.
    *
@@ -90,25 +91,6 @@
    */
   const LOOKAHEAD_DAYS = 30;
 
-  /** A season's first day: WINTER Jan 1, SPRING Apr 1, SUMMER Jul 1, FALL Oct 1. */
-  function seasonStart(idx: number, year: number): Date {
-    return new Date(year, idx * 3, 1);
-  }
-
-  /**
-   * The season a reviewer actually wants: the current one, until the next is
-   * close enough to be the work, and then that one.
-   */
-  function defaultSeason(at: Date): { season: string; year: number } {
-    const idx = Math.floor(at.getMonth() / 3);
-    const nextIdx = (idx + 1) % 4;
-    const nextYear = nextIdx === 0 ? at.getFullYear() + 1 : at.getFullYear();
-    const daysToNext = (seasonStart(nextIdx, nextYear).getTime() - at.getTime()) / 86_400_000;
-    return daysToNext <= LOOKAHEAD_DAYS
-      ? { season: SEASONS[nextIdx] as string, year: nextYear }
-      : { season: SEASONS[idx] as string, year: at.getFullYear() };
-  }
-
   /**
    * `?season=&year=` opens this page on a specific season, so `/admin/sonarr`
    * can link straight to the entries it could not resolve - the one place the
@@ -120,12 +102,14 @@
    * - a bad link should land somewhere sensible, not on a broken page.
    */
   function initialSeason(): { season: string; year: number } {
-    const fallback = defaultSeason(now);
+    // The season a reviewer actually wants: the current one, until the next is
+    // close enough to be the work, and then that one.
+    const fallback = computeInitialSeason(new Date(), LOOKAHEAD_DAYS);
     try {
       const q = new URLSearchParams(window.location.search);
       const s = (q.get('season') ?? '').toUpperCase();
       const y = Number(q.get('year'));
-      if (!SEASONS.includes(s as (typeof SEASONS)[number])) return fallback;
+      if (!SEASONS.includes(s as Season)) return fallback;
       if (!Number.isInteger(y) || y < 1970 || y > 2100) return fallback;
       return { season: s, year: y };
     } catch {
@@ -143,9 +127,6 @@
     cover?: string;
     format?: string;
     libraryTitle?: string;
-    matchedBy?: string;
-    titleTier?: number;
-    available: boolean;
     tvdbId?: string | null;
     tmdbId?: string | null;
     tmdbKind?: string | null;
@@ -153,9 +134,6 @@
     /** Display year for the row's own identity, from the library when held. */
     year?: number | null;
     confirmed?: boolean;
-    rejected?: boolean;
-    /** The resolver found something but wasn't confident - ids are a suggestion. */
-    pending?: boolean;
     /** What the resolver matched against, so the suggestion can be judged here. */
     matchedTitle?: string | null;
     /** Every option the lookup returned, best-first. */
@@ -166,16 +144,6 @@
      * same values across every cached season.
      */
     tier?: 'id' | 'title' | 'notHeld' | 'noMatch' | null;
-    /** The entry's own premiere, so an unverified reason can name the gap. */
-    startDateMs?: number | null;
-    /**
-     * The server's verdict on whether this entry's premiere date SEPARATED a
-     * multi-candidate row - exactly one candidate inside tolerance, none
-     * undated, and that candidate the one stored. Decided in
-     * `dateSettlesCandidates` (lib/seriesIdentity.ts); this page renders it and
-     * must never recompute it, or the queue and the resolver can disagree.
-     */
-    settledByDate?: boolean;
     /**
      * Where an unmatched row stands with the auto-search: never searched,
      * cooling down until nextRetryAt, or retired (aired >2 y ago). null on
@@ -186,8 +154,6 @@
       lastLookupAt: number | null;
       nextRetryAt: number | null;
     } | null;
-    /** How this id was arrived at, verbatim from the resolver. */
-    note?: string | null;
     /** The server's status - see `visible` below. Never computed on this page. */
     status: EntryStatus;
     /** Does anything want this show? null when the Sonarr report did not answer. */
@@ -463,24 +429,6 @@
     }, 10_000);
   }
 
-  function ago(ms: number): string {
-    const m = Math.round((Date.now() - ms) / 60_000);
-    if (m < 1) return 'just now';
-    if (m < 60) return `${m} min ago`;
-    const h = Math.round(m / 60);
-    if (h < 48) return `${h} h ago`;
-    return `${Math.round(h / 24)} d ago`;
-  }
-
-  /** ago()'s forward twin, for "retries in ~...". */
-  function inAbout(ms: number): string {
-    const m = Math.round((ms - Date.now()) / 60_000);
-    if (m < 60) return `in ~${Math.max(1, m)} min`;
-    const h = Math.round(m / 60);
-    if (h < 48) return `in ~${h} h`;
-    return `in ~${Math.round(h / 24)} d`;
-  }
-
   /** The per-row caption beside an unmatched match control. */
   function retryText(r: NonNullable<Row['retry']>): string {
     if (r.state === 'retired') return 'retired - aired years ago and still unknown upstream; not re-asked';
@@ -556,53 +504,53 @@
       // status per entry (identity + Sonarr + the library) and whether anything
       // wants the show. A failure degrades to the identity half and is said on
       // screen - never read as "nothing wrong".
-      const sonarrReport = apiJson<{ proposed: any[]; rejected: any[] }>(
+      const sonarrReport = apiJson<{ proposed: Proposed[]; rejected: Rejected[] }>(
         `/api/sonarr/report?season=${season}&year=${year}`,
         { headers: auth() },
         { label: 'admin/sonarr-report', timeoutMs: 60_000 }
       ).catch(() => null);
+      // The chunks go out together rather than one after another; results are
+      // merged in chunk order, so the last chunk's sweep summary wins as before.
+      const chunks: (typeof items)[] = [];
+      for (let i = 0; i < items.length; i += CHUNK) chunks.push(items.slice(i, i + CHUNK));
+      const answers = await Promise.all(chunks.map((slice) => Promise.all([
+        apiJson<{ [k: string]: any }>(
+          '/api/jellyfin/availability/batch',
+          { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
+            body: JSON.stringify({ items: slice }) },
+          { label: 'admin/availability', timeoutMs: QUICK }
+        ),
+        apiJson<{ identities: Record<string, any>; sweep?: typeof sweep }>(
+          '/api/jellyfin/identity/resolve',
+          { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
+            // years feed the per-row retry state - the tier arithmetic
+            // lives on the backend, but only this page knows the premiere.
+            body: JSON.stringify({
+              mediaIds: slice.map((x) => x.mediaId),
+              years: Object.fromEntries(
+                slice.filter((x) => x.startDate?.year).map((x) => [x.mediaId, x.startDate.year])
+              ),
+              // Titles let the backend report each row's match tier with the
+              // same classifier the sweep tallies with, so the panel's two
+              // scopes can't disagree.
+              titles: Object.fromEntries(slice.map((x) => [x.mediaId, x.titles])),
+              // Day precision, not the year above: the separation rule
+              // measures a 31-day gap and a year would be 365 days of slack.
+              dates: Object.fromEntries(
+                slice.filter((x) => x.startDate?.year).map((x) => [x.mediaId, anilistDateToMs(x.startDate)])
+              ),
+            }) },
+          { label: 'admin/identity', timeoutMs: QUICK }
+        ),
+      ])));
+      // Only `libraryTitle` is read from availability.
       const avail: Record<string, any> = {};
       const identities: Record<string, any> = {};
-      for (let i = 0; i < items.length; i += CHUNK) {
-        const slice = items.slice(i, i + CHUNK);
-        const [a, b] = await Promise.all([
-          apiJson<{ [k: string]: any }>(
-            '/api/jellyfin/availability/batch',
-            { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
-              body: JSON.stringify({ items: slice }) },
-            { label: 'admin/availability', timeoutMs: QUICK }
-          ),
-          apiJson<{ identities: Record<string, any>; sweep?: typeof sweep }>(
-            '/api/jellyfin/identity/resolve',
-            { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
-              // years feed the per-row retry state - the tier arithmetic
-              // lives on the backend, but only this page knows the premiere.
-              body: JSON.stringify({
-                mediaIds: slice.map((x) => x.mediaId),
-                years: Object.fromEntries(
-                  slice.filter((x) => x.startDate?.year).map((x) => [x.mediaId, x.startDate.year])
-                ),
-                // Titles let the backend report each row's match tier with the
-                // same classifier the sweep tallies with, so the panel's two
-                // scopes can't disagree.
-                titles: Object.fromEntries(slice.map((x) => [x.mediaId, x.titles])),
-                // Day precision, not the year above: the separation rule
-                // measures a 31-day gap and a year would be 365 days of slack.
-                dates: Object.fromEntries(
-                  slice.filter((x) => x.startDate?.year).map((x) => [
-                    x.mediaId,
-                    Date.UTC(x.startDate.year, (x.startDate.month ?? 1) - 1, x.startDate.day ?? 1),
-                  ])
-                ),
-              }) },
-            { label: 'admin/identity', timeoutMs: QUICK }
-          ),
-        ]);
+      for (const [a, b] of answers) {
         Object.assign(avail, a ?? {});
         Object.assign(identities, b?.identities ?? {});
         if (b?.sweep) sweep = b.sweep;
       }
-      const ident = { identities };
       const rep = await sonarrReport;
       sonarrOk = !!rep;
       const sonarrBy = new Map<number, SonarrSide>();
@@ -614,31 +562,24 @@
       }
 
       rows = shows.map((s) => {
-        const a = avail?.[s.id] ?? {};
-        const i = ident?.identities?.[s.id] ?? {};
+        const a = avail[s.id] ?? {};
+        const i = identities[s.id] ?? {};
         return {
           mediaId: s.id,
           title: s.title?.english || s.title?.romaji || String(s.id),
           cover: s.coverImage?.medium,
           format: s.format,
           libraryTitle: a.libraryTitle,
-          matchedBy: a.matchedBy,
-          titleTier: a.titleTier,
-          available: !!a.available,
           tvdbId: i.tvdbId ?? null,
           tmdbId: i.tmdbId ?? null,
           tmdbKind: i.tmdbKind ?? null,
           source: i.source,
           year: i.year ?? null,
           confirmed: !!i.confirmed,
-          rejected: !!i.rejected,
-          pending: !!i.pending,
           matchedTitle: i.matchedTitle ?? null,
           candidates: Array.isArray(i.candidates) ? i.candidates : null,
-          note: i.note ?? null,
           retry: i.retry ?? null,
           tier: i.tier ?? null,
-          settledByDate: !!i.settledByDate,
           // The report's combined status when it has this entry, else the
           // identity half; `ok` only when neither said anything at all.
           status: sonarrBy.get(s.id)?.status ?? i.status ?? { level: 'ok', code: 'matched', text: '' },
@@ -646,9 +587,6 @@
           sonarr: sonarrBy.get(s.id) ?? null,
           startDate: s.startDate ?? null,
           airing: s.status ?? null,
-          startDateMs: s.startDate?.year
-            ? Date.UTC(s.startDate.year, (s.startDate.month ?? 1) - 1, s.startDate.day ?? 1)
-            : null,
         };
       });
       // By display title - the API returns AniList's default (media id
@@ -698,14 +636,7 @@
   // decides a level - the old client-side verdict ladder disagreed with the
   // Sonarr page and left no-id rows out of the queue entirely.
   let chip: Chip = 'attention';
-  $: chipCounts = {
-    attention: rows.filter((r) => isAttention(r)).length,
-    broken: rows.filter((r) => r.status.level === 'broken').length,
-    check: rows.filter((r) => r.status.level === 'check').length,
-    waiting: rows.filter((r) => r.status.level === 'waiting').length,
-    ok: rows.filter((r) => r.status.level === 'ok').length,
-    all: rows.length,
-  } as Record<Chip, number>;
+  $: chipCounts = countChips(rows);
   /** Needs attention groups by problem, worst first; the other views by level. */
   const codeOrder = (c: string) => {
     const i = Object.keys(CODE_HEADING).indexOf(c);
@@ -754,17 +685,14 @@
     return what ? `Sonarr: ${what}${lists}` : null;
   }
 
-  async function save(r: Row, body: Record<string, unknown>) {
+  /** One write to a row's identity: the row is busy until it lands and the season reloads. */
+  async function rowAction(r: Row, run: () => Promise<unknown>, failMsg: string) {
     saving = new Set(saving).add(r.mediaId);
     try {
-      await apiJson('/api/jellyfin/identity', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...auth() },
-        body: JSON.stringify({ anilistId: r.mediaId, ...body }),
-      }, { label: 'admin/identity-save', timeoutMs: QUICK });
+      await run();
       await load();
     } catch {
-      error = `Couldn't save the change for "${r.title}".`;
+      error = failMsg;
     } finally {
       const next = new Set(saving);
       next.delete(r.mediaId);
@@ -772,19 +700,18 @@
     }
   }
 
-  async function clearOverride(r: Row) {
-    saving = new Set(saving).add(r.mediaId);
-    try {
-      await apiJson(`/api/jellyfin/identity/${r.mediaId}`, { method: 'DELETE', headers: auth() },
-                    { label: 'admin/identity-clear', timeoutMs: QUICK });
-      await load();
-    } catch {
-      error = `Couldn't remove the override for "${r.title}".`;
-    } finally {
-      const next = new Set(saving);
-      next.delete(r.mediaId);
-      saving = next;
-    }
+  function save(r: Row, body: Record<string, unknown>) {
+    return rowAction(r, () => apiJson('/api/jellyfin/identity', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...auth() },
+      body: JSON.stringify({ anilistId: r.mediaId, ...body }),
+    }, { label: 'admin/identity-save', timeoutMs: QUICK }), `Couldn't save the change for "${r.title}".`);
+  }
+
+  function clearOverride(r: Row) {
+    return rowAction(r, () => apiJson(`/api/jellyfin/identity/${r.mediaId}`, { method: 'DELETE', headers: auth() },
+                                      { label: 'admin/identity-clear', timeoutMs: QUICK }),
+                     `Couldn't remove the override for "${r.title}".`);
   }
 
   onMount(load);

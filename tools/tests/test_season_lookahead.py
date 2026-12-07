@@ -1,7 +1,7 @@
 """
 Pre-deploy unit test: 50-day season look-ahead logic.
 
-Re-implements the algorithm from frontend/src/stores/season.ts:computeInitialSeason
+Re-implements the algorithm from frontend/src/lib/seasons.ts:computeInitialSeason
 in Python and asserts against a fixed table of dates. Catches regressions in
 the "X days until next season" rule (the original bug was using
 Mar/Jun/Sep/Dec instead of Apr/Jul/Oct/Jan, plus an off-by-one quarter shift).
@@ -18,9 +18,8 @@ TOTAL = 8  # number of assertions; keep in step with CASES below
 
 
 def current_season(d: datetime) -> str:
-    """Mirror of currentSeason() in season.ts - anime industry quarters."""
-    m = d.month  # 1..12 (Python) - season.ts uses 0..11 with <=
-    # JS: m <= 2 -> WINTER -> Jan/Feb/Mar
+    """Mirror of currentSeason() in lib/seasons.ts - anime industry quarters."""
+    m = d.month  # 1..12 here; the JS indexes SEASONS by floor(month / 3), month 0..11
     if m <= 3: return "WINTER"
     if m <= 6: return "SPRING"
     if m <= 9: return "SUMMER"

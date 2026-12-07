@@ -1,9 +1,32 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import type { User } from '@prisma/client';
 import prisma from '../db';
+import { SALT_ROUNDS } from '../lib/authCodes';
 
+/** Signing and verifying both read this one value; two copies could diverge. */
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
+
+/** Sign a session token. `v` pins it to the current password generation. */
+export function signToken(user: { id: number; tokenVersion: number }): string {
+  return jwt.sign({ id: user.id, v: user.tokenVersion }, JWT_SECRET, { expiresIn: '7d' });
+}
+
+/**
+ * Replace an account's password and end every session it has.
+ *
+ * The `tokenVersion` bump is what makes a reset actually lock out whoever had
+ * the old password (see `checkToken`), so every write of a password goes
+ * through here rather than remembering it. Returns the updated row, whose
+ * version a fresh token must carry.
+ */
+export async function setPassword(id: number, plain: string): Promise<User> {
+  return prisma.user.update({
+    where: { id },
+    data: { password: await bcrypt.hash(plain, SALT_ROUNDS), tokenVersion: { increment: 1 } },
+  });
+}
 
 export interface AuthRequest extends Request {
   userId?: number;

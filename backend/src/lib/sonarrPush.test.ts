@@ -10,6 +10,7 @@ import {
   supersededFailures,
   pushForEntry,
   unattachedFailures,
+  nextAttempts,
   type PushRow,
   type PushStatus,
   type PushCandidate,
@@ -261,4 +262,13 @@ test('a 500 from Sonarr is retryable', () => {
 test('a transport failure with no status at all is retryable', () => {
   // A connection reset or timeout never reached Sonarr, so nothing was added.
   assert.equal(classifyAddError({}), 'retryable');
+});
+
+// --- attempts --------------------------------------------------------------
+
+test('attempts counts every try at a show, not just the latest', () => {
+  assert.equal(nextAttempts(undefined), 1, 'a first attempt at a show counts as 1');
+  const failedTwice = { ...prior(7, 'failed'), attempts: 2 };
+  assert.equal(nextAttempts(failedTwice), 3,
+    'a retry after two failed attempts stored 1 again instead of counting to 3');
 });

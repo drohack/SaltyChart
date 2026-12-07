@@ -375,7 +375,12 @@ def main():
     if nr.status_code != 200:
         fail(7, f"{nseason} {nyear}: {nr.status_code} {nr.text[:160]}")
     np_ = nr.json()
-    nxt = np_["toPush"] + np_["deferred"] + np_["skipped"]
+    # A show on a trusted account's list is added whatever its air date (*Trusted
+    # users' lists are requests*), so a next-season list on the admin account
+    # puts rows here legitimately; only the rules' own picks are the window's.
+    every = np_["toPush"] + np_["deferred"] + np_["skipped"]
+    nxt = [it for it in every if not it.get("listedBy")]
+    listed = len(every) - len(nxt)
     na = requests.get(f"{backend}/api/anime",
                       params={"season": nseason, "year": nyear}, timeout=200)
     n_cached = len(na.json()) if na.status_code == 200 else 0
@@ -396,7 +401,8 @@ def main():
                 f"so {len(nxt)} entry/entries inside the window is expected")
     else:
         step(7, f"PASS - {nseason} {nyear} has {n_cached} cached entries and "
-                f"contributes 0, so the air window is doing the filtering")
+                f"contributes 0 of its own ({listed} from trusted lists), so the "
+                f"air window is doing the filtering")
 
     # --------- 8/9  /report degrades rather than failing ---------
     step(8, "/report returns the candidate side even without Sonarr")

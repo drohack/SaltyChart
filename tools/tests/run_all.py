@@ -180,7 +180,7 @@ def main():
         # to a deleted identifier compiles and ships. This is the only check
         # that catches it.
         ("svelte-check",     ["py", "-3.13", "-u", str(TESTS / "test_svelte_check.py")], None, 600),
-        # Every limiter carries `skip: () => _isDev`, so none of them is ever
+        # Every limiter skips on a dev server (`isDevEnv`), so none of them is ever
         # consulted by the rest of this suite. This one boots its own
         # production-mode backend on a spare port to prove they actually limit.
         ("rate limits",      ["py", "-3.13", "-u", str(TESTS / "test_rate_limits.py")], None, 180),
@@ -201,6 +201,9 @@ def main():
         # Offline. A batch run that mostly failed must exit non-zero and say why;
         # four Sunday runs with 46/49 failures once exited 0.
         ("run verdict",      ["py", "-3.13", "-u", str(TESTS / "test_run_verdict.py")], None, 30),
+        # Both batch scripts read their season list from our /api/anime, never
+        # from AniList directly, where the backend's pacing cannot see them.
+        ("season source",    ["py", "-3.13", "-u", str(TESTS / "test_season_source.py")], None, 240),
         # The live corpus check is too slow to gate a push (numbers in
         # test_match_replay.py's docstring). This replays the same shipping
         # matcher over frozen fixtures in seconds, and asserts twelve real

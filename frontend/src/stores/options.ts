@@ -96,6 +96,18 @@ function writeMirror(value: Options): void {
   }
 }
 
+/** Save `value` as this account's options: the debounced save below, and signup's carry-over. */
+export function putOptions(token: string, value: Options): Promise<Response> {
+  return fetch('/api/options', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify(value)
+  });
+}
+
 // Create a writable store for options
 export const options = writable<Options>(defaultOptions);
 
@@ -208,14 +220,7 @@ if (typeof window !== 'undefined') {
       pendingSave = () => {
         pendingSave = null;
         saveTimer = null;
-        fetch('/api/options', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify(value)
-        }).then(res => {
+        putOptions(token, value).then(res => {
           if (!res.ok) {
             console.error('[OPTIONS] Failed to save to backend:', res.status);
           }

@@ -7,7 +7,6 @@ import {
   parseCron,
   DEFAULT_ALERT_SETTINGS,
   alertsEnabledFor,
-  looksLikeEmail,
   resolveRecipients,
   sanitizeSettings,
   type AlertSettings,
@@ -87,14 +86,16 @@ test('the extra-recipient list is bounded', () => {
   assert.ok(sanitizeSettings({ extraRecipients: many }).extraRecipients.length <= 20);
 });
 
-test('looksLikeEmail is loose but not useless', () => {
-  assert.equal(looksLikeEmail('a@b.co'), true);
-  assert.equal(looksLikeEmail('no-at-sign'), false);
-  assert.equal(looksLikeEmail('two@at@signs.com'), false);
-  assert.equal(looksLikeEmail('trailing@'), false);
-  assert.equal(looksLikeEmail('spaces in@example.com'), false);
-  assert.equal(looksLikeEmail('nodot@example'), false);
-  assert.equal(looksLikeEmail(''), false);
+test('an extra recipient passes the same address check as an account email', () => {
+  // One definition (authCodes.looksLikeEmail): the alert list used to accept
+  // `a@b.` and `a@.b`, which the account email box rejects.
+  const kept = sanitizeSettings({
+    extraRecipients: ['a@b.co', ' padded@example.com ', 'a@b.', 'a@.b', 'no-at-sign',
+      'two@at@signs.com', 'spaces in@example.com', 'nodot@example',
+      `${'x'.repeat(250)}@example.com`],
+  }).extraRecipients;
+  assert.deepEqual(kept, ['a@b.co', 'padded@example.com'],
+    'the alert list kept an address the account email check rejects');
 });
 
 // ---------------------------------------------------------------------------

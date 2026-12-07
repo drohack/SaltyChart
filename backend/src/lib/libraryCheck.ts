@@ -1,4 +1,6 @@
 import prisma from '../db';
+import { setAppConfig } from './appConfig';
+import { mapLimit } from './mapLimit';
 import {
   auditSeries,
   compareRows,
@@ -189,19 +191,6 @@ export function totalsOf(rows: LibraryRow[]): LibraryAudit['totals'] {
   };
 }
 
-async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  });
-  await Promise.all(workers);
-  return out;
-}
-
 const errText = (err: any) => String(err?.message ?? err).slice(0, 200);
 
 async function auditOne(
@@ -252,12 +241,7 @@ async function readStored(): Promise<StoredLibraryAudit> {
 }
 
 async function writeStored(v: StoredLibraryAudit): Promise<void> {
-  const value = JSON.stringify(v);
-  await prisma.appConfig.upsert({
-    where: { key: LIBRARY_AUDIT_KEY },
-    update: { value },
-    create: { key: LIBRARY_AUDIT_KEY, value },
-  });
+  await setAppConfig(LIBRARY_AUDIT_KEY, JSON.stringify(v));
 }
 
 /** The last check, for `/api/sonarr/report`. Never throws. */

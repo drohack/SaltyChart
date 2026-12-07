@@ -39,7 +39,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-TOL_MS = 31 * 86_400_000  # CANDIDATE_TOLERANCE_MS in lib/seriesIdentity.ts
+TOL_MS = 31 * 86_400_000  # AIR_DATE_TOLERANCE_MS in lib/episodeMatch.ts
 
 # Must never be settled by this rule: it exists twice in TVDB with one copy
 # undated, and nothing proves the two are the same show - which is why the

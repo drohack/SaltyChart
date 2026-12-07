@@ -22,6 +22,7 @@
   import { authToken, userName } from '../stores/auth';
   import { apiFetch, QUICK, ApiError } from '../lib/remote';
   import AdminShell from '../components/AdminShell.svelte';
+  import { sendTestEmail } from '../lib/testEmail';
 
   interface Row {
     id: number;
@@ -191,12 +192,7 @@
     testing = true;
     testResult = null;
     try {
-      const res = await apiFetch('/api/admin/users/test-email', {
-        method: 'POST',
-        headers: auth(),
-        body: JSON.stringify({}),
-      }, { timeoutMs: 30_000, retries: 0, label: 'test-email' });
-      const data = await res.json().catch(() => ({}));
+      const data = await sendTestEmail($authToken, 'test-email');
       testResult = data?.ok
         ? { ok: true, text: `Sent to ${data.sentTo}. Check that it arrives.` }
         : { ok: false, text: data?.error || 'Send failed.' };
@@ -270,7 +266,6 @@
         r.username.toLowerCase().includes(needle) ||
         (r.email ?? '').toLowerCase().includes(needle)
     )
-    .slice()
     .sort((a, b) => compare(a, b) * sortDir);
 
   /**
@@ -289,6 +284,18 @@
    */
   $: arrow = (key: SortKey): string =>
     sortKey !== key ? '' : sortDir === 1 ? ' &uarr;' : ' &darr;';
+  /** Reactive for the same reason as `arrow`. */
+  $: ariaSort = (key: SortKey): 'ascending' | 'descending' | 'none' =>
+    sortKey !== key ? 'none' : sortDir === 1 ? 'ascending' : 'descending';
+
+  /** The sortable headers, in table order. */
+  const COLUMNS: { key: SortKey; label: string; cls?: string }[] = [
+    { key: 'username', label: 'User' },
+    { key: 'email', label: 'Email' },
+    { key: 'createdAt', label: 'Joined' },
+    { key: 'listCount', label: 'Lists', cls: 'text-right' },
+    { key: 'isAdmin', label: 'Admin' },
+  ];
 </script>
 
 <AdminShell current="users">
@@ -413,34 +420,16 @@
       <table class="table table-sm">
         <thead>
           <tr>
-            <th aria-sort={sortKey === 'username' ? (sortDir === 1 ? 'ascending' : 'descending') : 'none'}>
-              <button class="link no-underline hover:underline" on:click={() => toggleSort('username')}>
-                User{@html arrow('username')}
-              </button>
-            </th>
-            <th aria-sort={sortKey === 'email' ? (sortDir === 1 ? 'ascending' : 'descending') : 'none'}>
-              <button class="link no-underline hover:underline" on:click={() => toggleSort('email')}>
-                Email{@html arrow('email')}
-              </button>
-            </th>
-            <th aria-sort={sortKey === 'createdAt' ? (sortDir === 1 ? 'ascending' : 'descending') : 'none'}>
-              <button class="link no-underline hover:underline" on:click={() => toggleSort('createdAt')}>
-                Joined{@html arrow('createdAt')}
-              </button>
-            </th>
-            <th class="text-right" aria-sort={sortKey === 'listCount' ? (sortDir === 1 ? 'ascending' : 'descending') : 'none'}>
-              <button class="link no-underline hover:underline" on:click={() => toggleSort('listCount')}>
-                Lists{@html arrow('listCount')}
-              </button>
-            </th>
+            {#each COLUMNS as c (c.key)}
+              <th class={c.cls} aria-sort={ariaSort(c.key)}>
+                <button class="link no-underline hover:underline" on:click={() => toggleSort(c.key)}>
+                  {c.label}{@html arrow(c.key)}
+                </button>
+              </th>
+            {/each}
             <!-- One column per action. They were crammed into a single "Actions"
                  cell, which wrapped into three lines and squeezed every other
                  column narrow. -->
-            <th aria-sort={sortKey === 'isAdmin' ? (sortDir === 1 ? 'ascending' : 'descending') : 'none'}>
-              <button class="link no-underline hover:underline" on:click={() => toggleSort('isAdmin')}>
-                Admin{@html arrow('isAdmin')}
-              </button>
-            </th>
             <!-- "Clear password" / "Clear email", not "Password" / "Email": the
                  data column is already called Email, and two identical headers
                  meaning different things is worse than two long ones. -->
@@ -453,7 +442,8 @@
         <tbody>
           {#if !visible.length}
             <tr>
-              <td colspan="8" class="text-sm opacity-70">
+              <!-- COLUMNS plus the four action columns. -->
+              <td colspan={COLUMNS.length + 4} class="text-sm opacity-70">
                 No account matches "{search}".
               </td>
             </tr>

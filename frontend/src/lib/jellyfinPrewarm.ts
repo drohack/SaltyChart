@@ -35,7 +35,6 @@ export interface PlaybackInfo {
   subtitles: SubStream[];
   /** The stream URL Jellyfin chose for the profile we sent. */
   transcodingUrl: string;
-  sourceWidth: number | null;
   sourceBitrate: number | null;
 }
 
@@ -224,7 +223,6 @@ export function playbackInfo(
         playSessionId: info.playSessionId ?? '',
         subtitles: info.subtitles ?? [],
         transcodingUrl: info.transcodingUrl ?? '',
-        sourceWidth: info.sourceWidth ?? null,
         sourceBitrate: info.sourceBitrate ?? null,
       };
     } catch {
@@ -242,26 +240,39 @@ export function playbackInfo(
 }
 
 /**
+ * The stream an episode opens on: a probe that says which tracks exist, then
+ * the stream with the default track burned in (the same as the probe when
+ * there is no track to pick).
+ *
+ * One definition for the player and for `prewarm`, because the cache is keyed
+ * by quality *and* track: a warm-up that asked for a different stream than the
+ * player would warm nothing, and nothing would say so.
+ */
+export async function openingStream(
+  itemId: string,
+  mediaSourceId: string,
+  quality = 'auto'
+): Promise<{ probe: PlaybackInfo; info: PlaybackInfo; subtitleIndex: number | null } | null> {
+  const probe = await playbackInfo(itemId, mediaSourceId, { quality });
+  if (!probe) return null;
+  const subtitleIndex = defaultSubtitleIndex(probe.subtitles);
+  const info =
+    subtitleIndex == null
+      ? probe
+      : (await playbackInfo(itemId, mediaSourceId, { quality, subtitleIndex })) ?? probe;
+  return { probe, info, subtitleIndex };
+}
+
+/**
  * Warm everything the player will want, from the pop-up.
  *
- * Fire-and-forget: a failure here must be invisible, because the player still
- * does all of this itself and will simply find a cold cache.
+ * All this buys is the PlaybackInfo round trip and Jellyfin's stream URL, so
+ * pressing Watch is one less request. Fire-and-forget: a failure here must be
+ * invisible, because the player still does all of this itself and will simply
+ * find a cold cache.
  */
 export function prewarm(itemId: string, mediaSourceId: string, quality = 'auto'): void {
-  void (async () => {
-    try {
-      // All this buys is the PlaybackInfo round trip and Jellyfin's stream
-      // URL, so pressing Watch is one less request.
-      const info = await playbackInfo(itemId, mediaSourceId, { quality });
-      if (!info) return;
-      const index = defaultSubtitleIndex(info.subtitles);
-      // Warm the exact stream the player will ask for, not a different one:
-      // the cache is keyed by quality *and* track.
-      if (index != null) {
-        await playbackInfo(itemId, mediaSourceId, { quality, subtitleIndex: index });
-      }
-    } catch {
-      /* cold cache is the only cost */
-    }
-  })();
+  openingStream(itemId, mediaSourceId, quality).catch(() => {
+    /* cold cache is the only cost */
+  });
 }

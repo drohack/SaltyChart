@@ -8,6 +8,7 @@ import {
   matchSeries,
   normalizeTitle,
   type MatchableSeries,
+  indexByIds,
 } from './animeMatch';
 
 // Fixtures are taken from the real library, including the cases that actually
@@ -238,4 +239,19 @@ test('classifyMatch partitions entries the way the admin panel reports them', ()
     classifyMatch({ tmdbId: '550', tmdbKind: 'movie', titles: ['Some Film'] }, library, heldFilms),
     'id',
     'a held film resolves by its TMDB id through the film index');
+});
+
+test('indexByIds: when two series share an id, the first one wins, as in matchSeries', () => {
+  // /identity/resolve, /identity/lookup and the library check each built their
+  // own maps, two of them last-wins, so the admin lookup could name a
+  // different series than the one availability (matchSeries) plays.
+  const a = { id: 'a', title: 'A', norms: ['a'], tvdbId: '100', tmdbId: '7' };
+  const b = { id: 'b', title: 'B', norms: ['b'], tvdbId: '100', tmdbId: '7' };
+  const c = { id: 'c', title: 'C', norms: ['c'], tvdbId: null, tmdbId: '8' };
+  const { byTvdb, byTmdb } = indexByIds([a, b, c]);
+  assert.equal(byTvdb.get('100')?.id, 'a', 'a later series sharing the TVDB id replaced the first');
+  assert.equal(byTmdb.get('7')?.id, 'a', 'a later series sharing the TMDB id replaced the first');
+  assert.equal(byTmdb.get('8')?.id, 'c');
+  assert.equal(byTvdb.size, 1, 'a series with no TVDB id was indexed under one');
+  assert.equal(matchSeries({ tvdbId: '100', titles: [] }, [a, b])?.series.id, byTvdb.get('100')?.id);
 });

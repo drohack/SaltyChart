@@ -1,23 +1,15 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
 import prisma from '../db';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { isValidSeason, isValidYear } from '../lib/validateSeason';
+import { perMinuteLimiter } from '../lib/rateLimits';
+import { notHiddenFromCompare } from '../lib/compareVisibility';
 const router = Router();
 
 // Rate-limit the handful of unauthenticated endpoints below (e.g. /nicknames,
 // /users-with-ratings) so scrapers can't hammer them. Authenticated endpoints
 // above are already covered by the server-wide generalLimiter in index.ts.
-// Disabled in dev so the parallel pre-deploy test suite doesn't trip it.
-const _isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-const publicListLimiter = rateLimit({
-  windowMs: 60_000, // 1 minute
-  max: 60,
-  message: { error: 'Too many requests, please slow down.', code: 'RATE_LIMITED' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: () => _isDev,
-});
+const publicListLimiter = perMinuteLimiter(60);
 
 /**
  * Renumber a season's watched rows to a dense 0..n-1, preserving their current
@@ -45,7 +37,7 @@ async function compactWatchedRanks(
     select: { mediaId: true, watchedRank: true, watchedAt: true }
   });
 
-  const ordered = [...watched].sort((a, b) => {
+  const ordered = watched.sort((a, b) => {
     const ar = a.watchedRank ?? Number.MAX_SAFE_INTEGER;
     const br = b.watchedRank ?? Number.MAX_SAFE_INTEGER;
     if (ar !== br) return ar - br;
@@ -54,25 +46,20 @@ async function compactWatchedRanks(
     return at - bt;
   });
 
-  const moved = ordered.filter((row, idx) => row.watchedRank !== idx);
+  const moved = ordered.flatMap((row, idx) =>
+    row.watchedRank === idx ? [] : [{ mediaId: row.mediaId, rank: idx }]
+  );
   if (!moved.length) return;
 
   await prisma.$transaction(
-    ordered.map((row, idx) =>
+    moved.map((row) =>
       prisma.watchList.updateMany({
         where: { userId, season, year, mediaId: row.mediaId },
-        data: { watchedRank: idx }
+        data: { watchedRank: row.rank }
       })
     )
   );
 }
-
-// Users who opted out of public compare (Settings.hideFromCompare) must not
-// leak through the unauthenticated endpoints below. Include a user only when
-// they have no settings row or hideFromCompare is false. Mirrors users.ts.
-const notHiddenFromCompare = {
-  OR: [{ settings: { hideFromCompare: false } }, { settings: null }]
-};
 
 // Get list for season/year
 router.get('/', requireAuth, async (req: AuthRequest, res) => {
@@ -347,23 +334,11 @@ export default router;
 // list entry.  Used by Randomize page to populate the "nickname picker" UI.
 router.get('/users-with-nicknames', publicListLimiter, async (_req, res) => {
   try {
-    const rows = await prisma.watchList.findMany({
-      where: { customName: { not: null } },
-      select: { userId: true }
-    });
-
-    const userIds = Array.from(new Set(rows.map((r) => r.userId)));
-
-    if (userIds.length === 0) return res.json([]);
-
     const users = await prisma.user.findMany({
-      where: { id: { in: userIds }, ...notHiddenFromCompare },
-      select: { id: true, username: true }
+      where: { lists: { some: { customName: { not: null } } }, ...notHiddenFromCompare },
+      select: { username: true }
     });
-
-    const names = users.map((u) => u.username ?? `User-${String(u.id).slice(0, 6)}`).sort();
-
-    return res.json(names);
+    return res.json(users.map((u) => u.username).sort());
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: 'Failed to fetch users', code: 'SERVER_ERROR' });
@@ -381,19 +356,11 @@ router.get('/users-with-ratings', publicListLimiter, async (req, res) => {
   }
   try {
     // Any entry in "My List" for this season counts (regardless of watched flag)
-    const rows = await prisma.watchList.findMany({
-      where: { season, year: Number(year) },
-      select: { userId: true },
-    });
-    const userIds = Array.from(new Set(rows.map((r) => r.userId)));
-    if (userIds.length === 0) return res.json([]);
-
     const users = await prisma.user.findMany({
-      where: { id: { in: userIds }, ...notHiddenFromCompare },
-      select: { id: true, username: true },
+      where: { lists: { some: { season, year: Number(year) } }, ...notHiddenFromCompare },
+      select: { username: true },
     });
-    const names = users.map((u) => u.username ?? `User-${String(u.id).slice(0, 6)}`).sort();
-    return res.json(names);
+    return res.json(users.map((u) => u.username).sort());
   } catch (err) {
     console.error('[list] users-with-ratings failed:', err);
     return res.status(500).json({ error: 'Failed to fetch users with ratings', code: 'SERVER_ERROR' });
@@ -411,12 +378,12 @@ router.get('/user-ratings', publicListLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Invalid season or year', code: 'BAD_REQUEST' });
   }
   try {
-    const user = await prisma.user.findUnique({
-      where: { username },
-      select: { id: true, settings: { select: { hideFromCompare: true } } },
+    const user = await prisma.user.findFirst({
+      where: { username, ...notHiddenFromCompare },
+      select: { id: true },
     });
     // Empty result for unknown users and for users who opted out of compare.
-    if (!user || user.settings?.hideFromCompare) return res.json([]);
+    if (!user) return res.json([]);
 
     const rows = await prisma.watchList.findMany({
       where: { userId: user.id, season, year: Number(year) },
@@ -437,38 +404,21 @@ router.get('/nicknames', publicListLimiter, async (req, res) => {
   }
 
   try {
+    // Insertion order, stated: with the user filter the planner is free to walk
+    // the userId index instead, which would reorder the pop-up's list.
     const rows = await prisma.watchList.findMany({
-      where: { mediaId },
-      select: { customName: true, userId: true, watchedRank: true, order: true }
+      where: { mediaId, user: notHiddenFromCompare },
+      select: { customName: true, watchedRank: true, order: true, user: { select: { username: true } } },
+      orderBy: { id: 'asc' }
     });
 
-    if (rows.length === 0) return res.json([]);
-
-    const userIds = Array.from(new Set(rows.map((r) => r.userId)));
-
-    const users = await prisma.user.findMany({
-      where: { id: { in: userIds }, ...notHiddenFromCompare },
-      select: { id: true, username: true }
-    });
-
-    const idToName = new Map<number, string>();
-    users.forEach((u) => {
-      const display = u.username ?? `User-${String(u.id).slice(0, 6)}`;
-      idToName.set(u.id, display);
-    });
-
-    // Drop rows belonging to users who opted out of compare (not in idToName).
-    const data = rows
-      .filter((r) => idToName.has(r.userId))
-      .map((r) => ({
-      userName: idToName.get(r.userId) ?? 'Unknown',
+    const data = rows.map((r) => ({
+      userName: r.user.username,
       nickname: r.customName,
       rank:
         typeof r.watchedRank === 'number'
           ? r.watchedRank + 1 // watched rank saved 0-based
-          : typeof r.order === 'number'
-          ? r.order + 1 // pre-watch list order (also 0-based)
-          : null
+          : r.order + 1 // pre-watch list order (also 0-based)
     }));
     return res.json(data);
   } catch (err) {

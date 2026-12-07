@@ -1,22 +1,9 @@
 <script lang="ts">
-  // Pages are lazy-loaded so the initial bundle stays small
-  let Home: any;
-  let Login: any;
-  let SignUp: any;
-  let ResetPassword: any;
-  let Randomize: any;
-  let Compare: any;
-  let Admin: any;
-  let AdminMatching: any;
-  let AdminSonarr: any;
-  let AdminSubtitles: any;
-  let AdminUsers: any;
-  let AdminStatus: any;
-
 import { authToken, userName } from './stores/auth';
 import { isAdmin } from './stores/jellyfin';
 import OptionsModal from './components/OptionsModal.svelte';
 import { options } from './stores/options';
+import { navigate } from './lib/navigate';
 
   // simple client-side router using location.pathname
   import { onMount } from 'svelte';
@@ -60,51 +47,24 @@ $: {
     window.addEventListener('sc:open-account', () => (showOptions = true));
   });
 
-  function goto(path: string) {
-    if (route === path) return;
-    history.pushState({}, '', path);
-    route = path;
-  }
+  // Pages are lazy-loaded so the initial bundle stays small. Any path not
+  // listed is Home.
+  const PAGES: Record<string, () => Promise<any>> = {
+    '/login': () => import('./pages/Login.svelte'),
+    '/signup': () => import('./pages/SignUp.svelte'),
+    '/reset-password': () => import('./pages/ResetPassword.svelte'),
+    '/random': () => import('./pages/Randomize.svelte'),
+    '/compare': () => import('./pages/Compare.svelte'),
+    '/admin': () => import('./pages/Admin.svelte'),
+    '/admin/matching': () => import('./pages/AdminMatching.svelte'),
+    '/admin/sonarr': () => import('./pages/AdminSonarr.svelte'),
+    '/admin/subtitles': () => import('./pages/AdminSubtitles.svelte'),
+    '/admin/users': () => import('./pages/AdminUsers.svelte'),
+    '/admin/status': () => import('./pages/AdminStatus.svelte'),
+  };
 
   async function loadPage(path: string) {
-    switch (path) {
-      case '/login':
-        Login = Login || (await import('./pages/Login.svelte')).default;
-        return Login;
-      case '/signup':
-        SignUp = SignUp || (await import('./pages/SignUp.svelte')).default;
-        return SignUp;
-      case '/reset-password':
-        ResetPassword = ResetPassword || (await import('./pages/ResetPassword.svelte')).default;
-        return ResetPassword;
-      case '/random':
-        Randomize = Randomize || (await import('./pages/Randomize.svelte')).default;
-        return Randomize;
-      case '/compare':
-        Compare = Compare || (await import('./pages/Compare.svelte')).default;
-        return Compare;
-      case '/admin':
-        Admin = Admin || (await import('./pages/Admin.svelte')).default;
-        return Admin;
-      case '/admin/matching':
-        AdminMatching = AdminMatching || (await import('./pages/AdminMatching.svelte')).default;
-        return AdminMatching;
-      case '/admin/sonarr':
-        AdminSonarr = AdminSonarr || (await import('./pages/AdminSonarr.svelte')).default;
-        return AdminSonarr;
-      case '/admin/subtitles':
-        AdminSubtitles = AdminSubtitles || (await import('./pages/AdminSubtitles.svelte')).default;
-        return AdminSubtitles;
-      case '/admin/users':
-        AdminUsers = AdminUsers || (await import('./pages/AdminUsers.svelte')).default;
-        return AdminUsers;
-      case '/admin/status':
-        AdminStatus = AdminStatus || (await import('./pages/AdminStatus.svelte')).default;
-        return AdminStatus;
-      default:
-        Home = Home || (await import('./pages/Home.svelte')).default;
-        return Home;
-    }
+    return (await (PAGES[path] ?? (() => import('./pages/Home.svelte')))()).default;
   }
 
   // Guarded by the route it was asked for, so a slow chunk can't land after a
@@ -145,7 +105,7 @@ $: {
       <a
         href="/"
         class="cursor-pointer"
-        on:click|preventDefault={() => goto('/')}
+        on:click|preventDefault={() => navigate('/')}
       >
         SaltyChart
       </a>
@@ -182,14 +142,14 @@ $: {
         <a
           href="/login"
           class="link"
-          on:click|preventDefault={() => goto('/login')}
+          on:click|preventDefault={() => navigate('/login')}
         >
           Login
         </a>
         <a
           href="/signup"
           class="link"
-          on:click|preventDefault={() => goto('/signup')}
+          on:click|preventDefault={() => navigate('/signup')}
         >
           Sign Up
         </a>
@@ -203,7 +163,7 @@ $: {
     <a
       href="/"
       class="link pointer-events-auto" class:font-bold={route === '/'} class:text-primary={route === '/'}
-      on:click|preventDefault={() => goto('/')}
+      on:click|preventDefault={() => navigate('/')}
     >
       Anime
     </a>
@@ -211,14 +171,14 @@ $: {
       <a
         href="/random"
         class="link pointer-events-auto" class:font-bold={route === '/random'} class:text-primary={route === '/random'}
-        on:click|preventDefault={() => goto('/random')}
+        on:click|preventDefault={() => navigate('/random')}
       >
         Randomize
       </a>
       <a
         href="/compare"
         class="link pointer-events-auto" class:font-bold={route === '/compare'} class:text-primary={route === '/compare'}
-        on:click|preventDefault={() => goto('/compare')}
+        on:click|preventDefault={() => navigate('/compare')}
       >
         Compare
       </a>
@@ -226,7 +186,7 @@ $: {
         <a
           href="/admin"
           class="link pointer-events-auto" class:font-bold={route.startsWith('/admin')} class:text-primary={route.startsWith('/admin')}
-          on:click|preventDefault={() => goto('/admin')}
+          on:click|preventDefault={() => navigate('/admin')}
         >
           Admin
         </a>

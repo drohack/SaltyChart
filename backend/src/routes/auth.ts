@@ -13,11 +13,11 @@
  * changes nothing until somebody remembers to configure an email.
  */
 
-import { Router } from 'express';
+import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import type { User } from '@prisma/client';
 import prisma from '../db';
-import { requireAuth, AuthRequest } from '../middleware/auth';
+import { requireAuth, AuthRequest, signToken, setPassword } from '../middleware/auth';
 import {
   resetPathFor,
   mayResetOpenly,
@@ -30,6 +30,7 @@ import {
   maskEmail,
   looksLikeEmail,
   CODE_TTL_MS,
+  SALT_ROUNDS,
 } from '../lib/authCodes';
 import {
   getMailer,
@@ -42,15 +43,18 @@ import { verifySetupCode, clearSetupCode } from '../lib/setupCode';
 
 const router = Router();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
-const SALT_ROUNDS = 10;
 const CODE_TTL_MINUTES = Math.round(CODE_TTL_MS / 60_000);
 
 type CodePurpose = 'reset' | 'verifyEmail';
 
-/** Sign a session token. `v` pins it to the current password generation. */
-function signToken(user: { id: number; tokenVersion: number }): string {
-  return jwt.sign({ id: user.id, v: user.tokenVersion }, JWT_SECRET, { expiresIn: '7d' });
+/**
+ * Is `submitted` this account's current password? Answers the 401 itself when
+ * it is not, so the caller only returns.
+ */
+async function confirmCurrentPassword(user: User, submitted: string, res: Response): Promise<boolean> {
+  if (await bcrypt.compare(submitted, user.password)) return true;
+  res.status(401).json({ error: 'Current password is not correct', code: 'INVALID_CREDENTIALS' });
+  return false;
 }
 
 /**
@@ -315,13 +319,7 @@ router.post('/reset-verify', async (req, res) => {
     return res.status(verdict.status).json({ error: verdict.error, code: verdict.code });
   }
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      password: await bcrypt.hash(newPassword, SALT_ROUNDS),
-      tokenVersion: { increment: 1 },
-    },
-  });
+  await setPassword(user.id, newPassword);
   return res.json({ message: 'Password reset successfully' });
 });
 
@@ -365,11 +363,7 @@ router.post('/reset-password', async (req, res) => {
   }
 
   try {
-    const hashed = await bcrypt.hash(newPassword, SALT_ROUNDS);
-    await prisma.user.update({
-      where: { username },
-      data: { password: hashed, tokenVersion: { increment: 1 } },
-    });
+    await setPassword(user.id, newPassword);
     res.json({ message: 'Password reset successfully' });
   } catch (e) {
     console.error(e);
@@ -428,24 +422,13 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
   }
 
   const user = req.user!;
-  if (!(await bcrypt.compare(currentPassword, user.password))) {
-    return res
-      .status(401)
-      .json({ error: 'Current password is not correct', code: 'INVALID_CREDENTIALS' });
-  }
+  if (!(await confirmCurrentPassword(user, currentPassword, res))) return;
 
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      password: await bcrypt.hash(newPassword, SALT_ROUNDS),
-      tokenVersion: { increment: 1 },
-    },
-  });
   // The caller's own token is now stale by design. A fresh one keeps them
   // signed in on this device while ending every other session, which is the
   // point of changing a password you think someone else knows.
-  const fresh = await prisma.user.findUnique({ where: { id: user.id } });
-  res.json({ message: 'Password changed', token: signToken(fresh!) });
+  const fresh = await setPassword(user.id, newPassword);
+  res.json({ message: 'Password changed', token: signToken(fresh) });
 });
 
 /**
@@ -470,11 +453,7 @@ router.post('/email', requireAuth, async (req: AuthRequest, res) => {
   }
 
   const user = req.user!;
-  if (!(await bcrypt.compare(currentPassword, user.password))) {
-    return res
-      .status(401)
-      .json({ error: 'Current password is not correct', code: 'INVALID_CREDENTIALS' });
-  }
+  if (!(await confirmCurrentPassword(user, currentPassword, res))) return;
 
   const clean = email.trim();
   // The account is NOT touched here. The new address rides on the code row and
@@ -531,11 +510,7 @@ router.delete('/email', requireAuth, async (req: AuthRequest, res) => {
       code: 'EMAIL_REQUIRED_FOR_ADMIN',
     });
   }
-  if (!(await bcrypt.compare(currentPassword, user.password))) {
-    return res
-      .status(401)
-      .json({ error: 'Current password is not correct', code: 'INVALID_CREDENTIALS' });
-  }
+  if (!(await confirmCurrentPassword(user, currentPassword, res))) return;
 
   await prisma.user.update({
     where: { id: user.id },

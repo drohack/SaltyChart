@@ -1,8 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { captureMailer } from './mailer';
+import type { Mailer, OutboundMail } from './mailer';
 import { localRunSilence, alertAdmins, SUBJECT_PREFIX, LOCAL_RUN_SILENT_DAYS, ownerEmail } from './subtitleAlerts';
 import { DEFAULT_MAINTENANCE } from './alertSettings';
+
+/** A capturing mailer. Never reaches the network. */
+function captureMailer(): Mailer & { sent: OutboundMail[] } {
+  const sent: OutboundMail[] = [];
+  return {
+    sent,
+    configured: () => true,
+    describe: () => 'capture (test)',
+    async verify() {
+      /* a capturing mailer is always reachable - there is no network */
+    },
+    async send(mail) {
+      sent.push(mail);
+    },
+  };
+}
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 3600 * 1000;

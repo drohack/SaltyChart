@@ -1,14 +1,18 @@
+<script context="module" lang="ts">
+  /** One per admin page. */
+  export type AdminTab = 'connection' | 'matching' | 'sonarr' | 'subtitles' | 'users' | 'status';
+</script>
+
 <script lang="ts">
   /**
-   * Tab strip shared by the admin pages.
-   *
-   * Navigation goes through `history.pushState` + a `popstate` event because
-   * that is what `App.svelte`'s router listens to - a plain `<a href>` would
-   * full-page reload and drop the lazily-loaded chunk cache.
+   * Tab strip shared by the admin pages. Tabs navigate with `navigate()`, not
+   * an `<a href>` - see lib/navigate.ts.
    */
-  export let current: 'connection' | 'matching' | 'sonarr' | 'subtitles' | 'users' | 'status';
+  import { navigate } from '../lib/navigate';
 
-  const TABS: { key: typeof current; label: string; path: string }[] = [
+  export let current: AdminTab;
+
+  const TABS: { key: AdminTab; label: string; path: string }[] = [
     { key: 'connection', label: 'Connection', path: '/admin' },
     { key: 'matching', label: 'Matching', path: '/admin/matching' },
     // Matching answers "which series is this" (identity, permanent); Sonarr
@@ -28,12 +32,6 @@
     // open when something is wrong rather than as part of a routine.
     { key: 'status', label: 'Status', path: '/admin/status' },
   ];
-
-  function go(path: string) {
-    if (window.location.pathname === path) return;
-    history.pushState({}, '', path);
-    window.dispatchEvent(new PopStateEvent('popstate'));
-  }
 </script>
 
 <!-- No own margin: both admin pages lay children out with a flex gap, and
@@ -45,7 +43,7 @@
       class="tab"
       class:tab-active={current === t.key}
       aria-selected={current === t.key}
-      on:click={() => go(t.path)}
+      on:click={() => navigate(t.path)}
     >
       {t.label}
     </button>

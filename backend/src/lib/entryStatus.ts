@@ -1,5 +1,6 @@
 import type { MatchGrade } from './seriesIdentity';
 import { MISSING_STATES, type SubState } from './libraryAudit';
+import { anilistDateToMs } from './episodeMatch';
 
 // ---------------------------------------------------------------------------
 // One status per AniList entry, for /admin/sonarr and /admin/matching alike.
@@ -37,12 +38,6 @@ const SEVERITY: Record<Level, number> = { broken: 3, check: 2, waiting: 1, ok: 0
 
 const DAY_MS = 86_400_000;
 
-/** Partial AniList dates read as the earliest day they could mean. */
-export function anilistMs(d?: { year?: number | null; month?: number | null; day?: number | null } | null): number | null {
-  if (!d?.year) return null;
-  return Date.UTC(d.year, (d.month ?? 1) - 1, d.day ?? 1);
-}
-
 /**
  * Has this entry not started airing?
  *
@@ -56,7 +51,7 @@ export function isUnaired(
   now: number
 ): boolean {
   if (entry.status) return entry.status === 'NOT_YET_RELEASED';
-  const ms = anilistMs(entry.startDate);
+  const ms = anilistDateToMs(entry.startDate);
   return ms != null && ms > now;
 }
 
@@ -392,11 +387,6 @@ export function watchable(f: Pick<SonarrFacts, 'availability'>): boolean | null 
   return !(av.english && MISSING_STATES.has(av.english as SubState));
 }
 
-/** The codes a not-watchable row can carry - every one of them broken. */
-export const NOT_WATCHABLE_CODES: ReadonlySet<string> = new Set([
-  'noId', 'sonarrRejected', 'addFailed', 'noTvdbId', 'noVideo', 'notInJellyfin', 'notInLibrary', 'noEnglish',
-]);
-
 /** Identity problems a far-off premiere makes premature. */
 const ID_CODES = new Set(['noId', 'guess', 'ambiguous', 'titleOnly', 'unconfirmedAuto']);
 
@@ -430,5 +420,3 @@ export function combine(findings: Finding[], waiting: boolean): EntryStatus {
 export function needsAttention(s: { level: Level }, wanted: boolean): boolean {
   return wanted && (s.level === 'broken' || s.level === 'check');
 }
-
-export { DAY_MS };

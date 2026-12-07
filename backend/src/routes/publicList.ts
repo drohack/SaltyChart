@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import prisma from '../db';
 import { isValidSeason, isValidYear } from '../lib/validateSeason';
+import { notHiddenFromCompare } from '../lib/compareVisibility';
 
 /**
  * Public endpoint used by the Compare page to fetch _any_ user's ranked list
@@ -27,13 +28,13 @@ router.get('/', async (req, res) => {
   }
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { username },
-      select: { id: true, settings: { select: { hideFromCompare: true } } }
+    // Opted-out users read exactly like unknown ones, so their list can't be
+    // pulled via this unauthenticated endpoint.
+    const user = await prisma.user.findFirst({
+      where: { username, ...notHiddenFromCompare },
+      select: { id: true }
     });
-    // Treat opted-out users (Settings.hideFromCompare) the same as unknown ones
-    // so their list can't be pulled via this unauthenticated endpoint.
-    if (!user || user.settings?.hideFromCompare) {
+    if (!user) {
       return res.status(404).json({ error: 'User not found', code: 'USER_NOT_FOUND' });
     }
 

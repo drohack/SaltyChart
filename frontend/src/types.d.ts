@@ -1,10 +1,5 @@
 /// <reference types="vite/client" />
 
-declare module '*?worker' {
-  const workerFactory: new () => Worker;
-  export default workerFactory;
-}
-
 // Vite resolves these to a URL string at build time. Without the declarations
 // `svelte-check` reports them as missing modules, and that noise is enough to
 // stop anyone reading its output - which is the whole point of having it, since

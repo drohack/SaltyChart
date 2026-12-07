@@ -53,6 +53,14 @@ test('switching main rebuilds the bonus around the new main', () => {
   assert.deepEqual(bonus.map((b) => b.user), ['group', 'sam']);
 });
 
+test('fromMain counts only the main account, whatever is ticked', () => {
+  assert.equal(buildCopiedList(lists, 'group', new Set()).fromMain, 4);
+  assert.equal(buildCopiedList(lists, 'group', new Set(['alex', 'sam'])).fromMain, 4);
+  const dup: AccountList = { user: 'dup', entries: [e(5), e(5), e(6)] };
+  assert.equal(buildCopiedList([dup, group], 'dup', new Set()).fromMain, 2,
+    'a show the main list holds twice was counted twice');
+});
+
 test('default main is the biggest list, ties broken by name', () => {
   assert.equal(defaultMain(lists), 'group');
   const a: AccountList = { user: 'bea', entries: [e(1)] };

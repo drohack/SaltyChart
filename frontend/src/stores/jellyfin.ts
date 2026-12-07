@@ -175,6 +175,15 @@ function airingBody(airing?: AiringInfo | null) {
 }
 
 /**
+ * One show as both lookups send it. The airing facts let the server pick the
+ * episode by air date rather than by parsing a season number out of the title
+ * (`getFirstEpisode`), and tell an unaired entry apart.
+ */
+function availabilityItem(mediaId: number, titles: string[], airing?: AiringInfo | null) {
+  return { mediaId, titles: titles.filter(Boolean).slice(0, 10), ...airingBody(airing) };
+}
+
+/**
  * Is this AniList entry in the library? Cached per mediaId for the session,
  * with in-flight dedup so re-opening the same popup doesn't double-fetch.
  * Resolves to `unknown` on any error.
@@ -205,13 +214,8 @@ export function checkAvailability(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
       body: JSON.stringify({
-        mediaId,
-        titles: titles.filter(Boolean).slice(0, 10),
+        ...availabilityItem(mediaId, titles, airing),
         ...(fresh ? { fresh: true } : {}),
-        // Lets the server pick the episode by air date rather than by parsing a
-        // season number out of the title (`getFirstEpisode`), and tell an
-        // unaired entry apart.
-        ...airingBody(airing),
       }),
     },
     { label: 'availability', timeoutMs: QUICK }
@@ -274,7 +278,7 @@ export async function checkAvailabilityMany(
   for (const e of entries) {
     const cached = _availabilityCache.get(e.mediaId);
     if (cached) out.set(e.mediaId, cached);
-    else if (!out.has(e.mediaId)) missing.push(e);
+    else missing.push(e);
   }
   if (!missing.length) {
     libraryStatus.set('ok');
@@ -287,11 +291,7 @@ export async function checkAvailabilityMany(
   for (let i = 0; i < missing.length; i += BATCH_MAX) {
     const chunk = missing.slice(i, i + BATCH_MAX);
     const body = JSON.stringify({
-      items: chunk.map((e) => ({
-        mediaId: e.mediaId,
-        titles: e.titles.filter(Boolean).slice(0, 10),
-        ...airingBody(e.airing),
-      })),
+      items: chunk.map((e) => availabilityItem(e.mediaId, e.titles, e.airing)),
     });
 
     // Retry rather than drop. A chunk used to be abandoned on the first

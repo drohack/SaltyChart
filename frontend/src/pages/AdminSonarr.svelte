@@ -1,21 +1,26 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import ExternalIdLink from '../components/ExternalIdLink.svelte';
   import { authToken } from '../stores/auth';
   import { apiJson, QUICK, ApiError } from '../lib/remote';
+  import { ago } from '../lib/time';
   import AdminShell from '../components/AdminShell.svelte';
   import StatusBadge from '../components/StatusBadge.svelte';
   import StatusChips from '../components/StatusChips.svelte';
-  import SonarrEntryRow from '../components/SonarrEntryRow.svelte';
+  import SonarrEntryTable from '../components/SonarrEntryTable.svelte';
   import {
     LEVEL,
     LEVELS,
+    anilistDateToMs,
     byLevel,
     chipMatches,
+    countChips,
+    fixesByMatch,
+    matchingHref,
     needsAttention as isAttention,
     type Chip,
-    type EntryStatus,
   } from '../lib/entryStatus';
+  import type { Dated, Proposed, Rejected } from '../lib/sonarrReport';
 
   /**
    * What is about to be added to Sonarr, and what already was?
@@ -48,129 +53,45 @@
   /** AniList leaves `episodes` null on plenty of unaired entries. Labelled, never hidden. */
   const ASSUMED_EPISODES = 12;
 
-  const ENGLISH_TIP =
-    'English subtitles or dub on the episodes Sonarr holds - green when every episode has one, red when some or all do not. Blank when Sonarr does not hold the show.';
-
-  /** Problems fixed by correcting the match; they link to /admin/matching. */
-  const MATCH_CODES = new Set([
-    'noId', 'guess', 'ambiguous', 'titleOnly', 'unconfirmedAuto', 'viewerPick',
-    'sonarrRejected', 'noTvdbId', 'unverifiedListed', 'unverifiedMatch', 'duplicateTvdbId',
-  ]);
-
   /**
-   * Every state gets a *visible* badge, including the boring ones.
-   *
-   * The first version badged only "will be added" and left the rest as plain
-   * text, so a table of 39 rows read as 36 blanks and 3 highlights - you could
-   * not tell "already held" from a rendering failure. If a cell means
-   * something, it looks like something.
+   * The push log's badge per push status. Every status that has one gets a
+   * *visible* badge, including the boring ones: the first version badged only
+   * "will be added" and left the rest as plain text, so a table of 39 rows read
+   * as 36 blanks and 3 highlights - you could not tell "already held" from a
+   * rendering failure. If a cell means something, it looks like something.
    */
-  const STATE: Record<string, { label: string; cls: string }> = {
-    willBeAdded: { label: 'will be added', cls: 'badge-warning' },
-    // Two states, one meaning, and both are needed. `pushedAlready` is our own
-    // record - precise, and the only one that survives a deletion, so a series
-    // we added and you removed keeps saying "added". `addedByUs` is the marker
-    // tag in Sonarr - it survives losing the database, which our record does not.
-    //
-    // It must be the MARKER tag, not any of our tags: we apply `anime` too, and
-    // `anime` is on 692 series here, so "any tag" claimed shows the owner had
-    // for years.
-    pushedAlready: { label: 'added by us', cls: 'badge-success' },
-    addedByUs: { label: 'added by us', cls: 'badge-success' },
-    heldAlready: { label: 'already held', cls: 'badge-outline opacity-70' },
-    excludedInSonarr: { label: 'excluded in Sonarr', cls: 'badge-outline opacity-50' },
+  const PUSH_BADGE: Record<string, { label: string; cls: string }> = {
+    pushed: { label: 'added by us', cls: 'badge-success' },
+    alreadyHeld: { label: 'already had', cls: 'badge-ghost' },
     // Both mean nothing was added and both retry, so they are warnings rather
     // than errors - but `lookupFailed` is actionable on /admin/matching, and
     // saying so is the difference between a fixable row and a mystery.
     lookupFailed: { label: 'bad TVDB id', cls: 'badge-error badge-outline' },
     failed: { label: 'add failed', cls: 'badge-error badge-outline' },
-    unknown: { label: 'not checked', cls: 'badge-outline opacity-40' },
   };
 
   /**
-   * How well we know each match, in the same vocabulary /admin/matching uses.
+   * How well we know each match, named in the Include-anyway confirm.
    *
    * Computed by `matchGrade` in lib/seriesIdentity.ts - one definition, shared
    * with the Watch pop-up's correction picker, so the two pages cannot drift on
-   * what "certain" means. The warning colours are the ones that matter: a `weak`
-   * id was accepted on title text or a coincidental year, which is the class
-   * that once offered Echo a namesake 1,012 days from its premiere.
+   * what "certain" means. A `weak` id was accepted on title text or a
+   * coincidental year, which is the class that once offered Echo a namesake
+   * 1,012 days from its premiere.
    */
-  const GRADE: Record<string, { label: string; cls: string }> = {
-    confirmed: { label: 'confirmed', cls: 'badge-outline opacity-70' },
-    adminOverride: { label: 'admin', cls: 'badge-outline opacity-70' },
-    map: { label: 'map', cls: 'badge-outline opacity-70' },
-    dateVerified: { label: 'date ok', cls: 'badge-outline opacity-70' },
-    viewerPick: { label: 'viewer', cls: 'badge-warning badge-outline' },
-    weak: { label: 'unverified', cls: 'badge-warning' },
-    none: { label: 'no id', cls: 'badge-ghost opacity-50' },
+  const GRADE: Record<string, string> = {
+    confirmed: 'confirmed',
+    adminOverride: 'admin',
+    map: 'map',
+    dateVerified: 'date ok',
+    viewerPick: 'viewer',
+    weak: 'unverified',
+    none: 'no id',
   };
 
   /** The row awaiting an "include it anyway" decision, or null. */
   let confirming: { anilistId: number; title: string; grade: string; matchedTitle: string | null; note: string | null } | null = null;
 
-  type Dated = { year?: number | null; month?: number | null; day?: number | null } | null;
-  type Proposed = {
-    tvdbId: number;
-    title: string;
-    anilistId: number | null;
-    format: string | null;
-    /** AniList airing status (`RELEASING`, `NOT_YET_RELEASED`, ...). */
-    airing: string | null;
-    startDate: Dated;
-    season: string | null;
-    year: number | null;
-    cover: string | null;
-    episodes: number | null;
-    state: string;
-    /** The one status (lib/entryStatus.ts on the server). Never computed here. */
-    status: EntryStatus;
-    wanted: boolean;
-    wantedBy: 'rules' | 'list' | 'include' | null;
-    onMyList: boolean;
-    attention: boolean;
-    watchable: boolean | null;
-    /** Not out yet - Randomize hides it, but it is not red here for that. */
-    unaired: boolean;
-    grade: string;
-    unverified: boolean;
-    matchedTitle: string | null;
-    gradeNote: string | null;
-    /** From the last library check; null when Sonarr does not hold it or no check has seen it. */
-    english?: { label: string; ok: boolean } | null;
-    /** Trusted users with this on their list, when that is why it is on the list. */
-    listedBy?: number;
-    /** `lastSeason` = a sequel; Sonarr monitors only the newest season. */
-    monitor?: 'firstSeason' | 'lastSeason';
-  };
-  type Rejected = {
-    anilistId: number | null;
-    /** Null on a `noUsableTvdbId` row - that is the point of the row. */
-    tvdbId: number | null;
-    episodes: number | null;
-    title: string | null;
-    format: string | null;
-    startDate: Dated;
-    season: string | null;
-    year: number | null;
-    cover: string | null;
-    reason: string;
-    parent: { title: string | null; tvdbId: number; held: boolean } | null;
-    grade: string;
-    unverified: boolean;
-    matchedTitle: string | null;
-    gradeNote: string | null;
-    english?: { label: string; ok: boolean } | null;
-    airing: string | null;
-    status: EntryStatus;
-    wanted: boolean;
-    wantedBy: 'rules' | 'list' | 'include' | null;
-    listedBy?: number;
-    onMyList: boolean;
-    attention: boolean;
-    watchable: boolean | null;
-    unaired: boolean;
-  };
   type Push = {
     tvdbId: number;
     anilistId: number | null;
@@ -395,6 +316,9 @@
    * page re-reads the report until the refresh settles rather than leaving a
    * "watching..." line on screen forever.
    */
+  let destroyed = false;
+  onDestroy(() => (destroyed = true));
+
   async function checkLibraryNow() {
     busy = 'library';
     notice = '';
@@ -420,8 +344,11 @@
     } finally {
       busy = '';
     }
-    for (let i = 0; i < 9 && report?.library.last?.refresh && !report.library.last.refresh.settled; i++) {
+    // Nobody sees the follow-up once the page is gone, and each re-read asks
+    // the library about every aired show.
+    for (let i = 0; i < 9 && !destroyed && report?.library.last?.refresh && !report.library.last.refresh.settled; i++) {
       await new Promise((r) => setTimeout(r, 20_000));
+      if (destroyed) break;
       await load();
     }
   }
@@ -551,13 +478,9 @@
   $: attentionRows = scoped.filter((r) => isAttention(r)).sort((a, b) => byLevel(a, b) || (a.title ?? '').localeCompare(b.title ?? ''));
   $: unattached = report?.attention ?? [];
   $: chipCounts = {
-    attention: scoped.filter((r) => isAttention(r)).length + (myListOnly ? 0 : unattached.length),
-    broken: scoped.filter((r) => r.status.level === 'broken').length,
-    check: scoped.filter((r) => r.status.level === 'check').length,
-    waiting: scoped.filter((r) => r.status.level === 'waiting').length,
-    ok: scoped.filter((r) => r.status.level === 'ok').length,
-    all: scoped.length,
-  } as Record<Chip, number>;
+    ...countChips(scoped),
+    attention: attentionRows.length + (myListOnly ? 0 : unattached.length),
+  };
   $: shown = scoped.filter((r) => chipMatches(chip, r));
   /** Rule-skipped rows, every season - the "Not auto-added" section. */
   $: skippedTotal = scoped.filter((r) => !r.wanted).length;
@@ -581,6 +504,14 @@
     },
     {
       willBeAdded: 0,
+      // Two states, one meaning, and both are needed. `pushedAlready` is our own
+      // record - precise, and the only one that survives a deletion, so a series
+      // we added and you removed keeps saying "added". `addedByUs` is the marker
+      // tag in Sonarr - it survives losing the database, which our record does not.
+      //
+      // It must be the MARKER tag, not any of our tags: we apply `anime` too, and
+      // `anime` is on 692 series here, so "any tag" claimed shows the owner had
+      // for years.
       pushedAlready: 0,
       addedByUs: 0,
       heldAlready: 0,
@@ -608,14 +539,6 @@
   // something". The result feeds the English column in the season tables.
   $: lib = report?.library ?? null;
 
-  function ago(iso: string): string {
-    const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
-    if (mins < 1) return 'just now';
-    if (mins < 60) return `${mins} min ago`;
-    const h = Math.round(mins / 60);
-    return h < 48 ? `${h} h ago` : new Date(iso).toLocaleDateString();
-  }
-
   $: pushesSorted = [
     ...openFailures,
     ...(report?.pushes ?? []).filter((p) => !ATTENTION.has(p.status) || p.superseded),
@@ -623,8 +546,8 @@
 
   /** Premiere as a day number, for sorting and distance maths. Null when undated. */
   function airDay(d: Dated): number | null {
-    if (!d?.year) return null;
-    return Math.floor(Date.UTC(d.year, (d.month ?? 1) - 1, d.day ?? 1) / 86_400_000);
+    const ms = anilistDateToMs(d);
+    return ms === null ? null : Math.floor(ms / 86_400_000);
   }
 
   /**
@@ -681,7 +604,7 @@
   /** The /admin/matching season for a push's entry, when the report has it. */
   function matchingLinkFor(anilistId: number | null): string {
     const r = anilistId != null ? allRows.find((x) => x.anilistId === anilistId) : undefined;
-    return r?.season && r.year ? `/admin/matching?season=${r.season}&year=${r.year}` : '/admin/matching';
+    return matchingHref(r?.season, r?.year);
   }
 
   onMount(load);
@@ -696,11 +619,11 @@
     which rendered content at 12px - a third smaller than the sibling page, and
     the reason it read as a different app. Small sizes are for legends and
     footnotes only.
-  * **Every row table shares one `<colgroup>` and `table-fixed`.** Auto layout
-    sizes each table to its own content, so the season tables and the
-    not-on-the-list tables drifted out of alignment and looked jarring stacked
-    up the page. Fixed widths are the only thing that makes separate tables line
-    up.
+  * **Every row table is one `SonarrEntryTable`** - one `<colgroup>`, and
+    `table-fixed`. Auto layout sizes each table to its own content, so the
+    season tables and the not-on-the-list tables drifted out of alignment and
+    looked jarring stacked up the page. Fixed widths are the only thing that
+    makes separate tables line up.
 -->
 <AdminShell current="sonarr">
 
@@ -901,7 +824,7 @@
              fixed. Never "0 problems" for "never checked". -->
         <div class="mt-1 text-xs opacity-60" data-lib-status>
           {#if lib?.last}
-            Jellyfin checked {ago(lib.last.at)}{#if lib.last.refresh?.requested.length}
+            Jellyfin checked {ago(lib.last.at, 'dated')}{#if lib.last.refresh?.requested.length}
               - refreshed {lib.last.refresh.requested.map((x) => x.title).join(', ')}{/if}{#if lib.last.refresh?.stillStale.length}
               <span class="text-error">- still out of date: {lib.last.refresh.stillStale.join(', ')}</span>{/if}{#if lib.last.refresh?.newSeries?.found.length}
               - new in Jellyfin: {lib.last.refresh.newSeries.found.join(', ')}{/if}{#if lib.last.refresh?.newSeries?.stillMissing.length}
@@ -1013,8 +936,8 @@
               <span class="basis-full sm:basis-auto sm:flex-1 text-xs opacity-80">
                 {r.status.text}{#each r.status.also ?? [] as a (a.code)}<span class={LEVEL[a.level].text}>{' - also: '}{a.text}</span>{/each}
               </span>
-              {#if MATCH_CODES.has(r.status.code) || (r.status.also ?? []).some((a) => MATCH_CODES.has(a.code))}
-                <a class="link link-primary text-xs" href={`/admin/matching?season=${r.season}&year=${r.year}`}>Fix match</a>
+              {#if fixesByMatch(r.status)}
+                <a class="link link-primary text-xs" href={matchingHref(r.season, r.year)}>Fix match</a>
               {/if}
             </li>
           {/each}
@@ -1068,25 +991,7 @@
         </h2>
         {#if g.rows.length}
           <div class="overflow-x-auto mt-2">
-            <table class="table table-fixed w-full">
-              <colgroup>
-                <col style="width:3.5rem" /><col /><col style="width:4.5rem" />
-                <col style="width:5rem" /><col style="width:9.5rem" />
-                <col style="width:3rem" /><col style="width:7rem" /><col style="width:8.5rem" />
-                <col style="width:30%" /><col style="width:8.5rem" />
-              </colgroup>
-              <thead>
-                <tr class="opacity-60 text-xs">
-                  <th></th><th>Title</th><th>TVDB</th><th>Format</th>
-                  <th>Premieres</th><th class="text-right">Eps</th><th title={ENGLISH_TIP}>English</th><th>Status</th><th>Why</th><th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each g.rows as r (r.kind + (r.anilistId ?? r.title))}
-                  <SonarrEntryRow row={r} busy={busy === '/api/sonarr/include'} on:include={(e) => includeRow(e.detail)} />
-                {/each}
-              </tbody>
-            </table>
+            <SonarrEntryTable rows={g.rows} busy={busy === '/api/sonarr/include'} on:include={(e) => includeRow(e.detail)} />
           </div>
         {:else}
           <p class="text-sm opacity-60 mt-1">
@@ -1111,25 +1016,7 @@
       </p>
       {#if skippedRows.length}
         <div class="overflow-x-auto">
-          <table class="table table-fixed w-full">
-            <colgroup>
-              <col style="width:3.5rem" /><col /><col style="width:4.5rem" />
-              <col style="width:5rem" /><col style="width:9.5rem" />
-              <col style="width:3rem" /><col style="width:7rem" /><col style="width:8.5rem" />
-              <col style="width:30%" /><col style="width:8.5rem" />
-            </colgroup>
-            <thead>
-              <tr class="opacity-60 text-xs">
-                <th></th><th>Title</th><th>TVDB</th><th>Format</th>
-                <th>Premieres</th><th class="text-right">Eps</th><th title={ENGLISH_TIP}>English</th><th>Status</th><th>Why</th><th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each skippedRows as r (r.kind + (r.anilistId ?? r.title))}
-                <SonarrEntryRow row={r} busy={busy === '/api/sonarr/include'} on:include={(e) => includeRow(e.detail)} />
-              {/each}
-            </tbody>
-          </table>
+          <SonarrEntryTable rows={skippedRows} busy={busy === '/api/sonarr/include'} on:include={(e) => includeRow(e.detail)} />
         </div>
       {:else}
         <p class="text-sm opacity-60">{skippedTotal ? 'Nothing here matches the filter.' : 'Nothing was skipped.'}</p>
@@ -1163,8 +1050,8 @@
                         title="This attempt failed, but the show has since been re-matched or added under another id - nothing to do">replaced</span>
                 {:else}
                   <span
-                    class="badge badge-sm whitespace-nowrap {STATE[p.status === 'pushed' ? 'pushedAlready' : p.status]?.cls ?? 'badge-outline'}"
-                  >{STATE[p.status === 'pushed' ? 'pushedAlready' : p.status]?.label ?? p.status}</span>
+                    class="badge badge-sm whitespace-nowrap {PUSH_BADGE[p.status]?.cls ?? 'badge-outline'}"
+                  >{PUSH_BADGE[p.status]?.label ?? p.status}</span>
                 {/if}
                 <span class="flex-1 truncate" title={p.title}>
                   {#if p.title}{p.title}{:else}tvdb <ExternalIdLink id={p.tvdbId} />{/if}
@@ -1173,6 +1060,9 @@
                   <span class="opacity-50 text-xs truncate max-w-[18rem]" title={p.lastError}>
                     {p.lastError}
                   </span>
+                {/if}
+                {#if p.attempts > 1 && !p.superseded && (p.status === 'lookupFailed' || p.status === 'failed')}
+                  <span class="opacity-50 text-xs whitespace-nowrap" data-push-attempts>tried {p.attempts} times</span>
                 {/if}
                 <span class="opacity-50 text-xs whitespace-nowrap">
                   {p.pushedAt
@@ -1201,7 +1091,7 @@
         <h3 class="font-bold">Include an unverified match?</h3>
         <p class="py-2 text-sm">
           <b>{confirming.title}</b> has an identity we could not verify
-          ({GRADE[confirming.grade]?.label ?? confirming.grade}).
+          ({GRADE[confirming.grade] ?? confirming.grade}).
           {#if confirming.matchedTitle}
             It matched against <b>{confirming.matchedTitle}</b>.
           {/if}

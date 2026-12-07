@@ -17,8 +17,7 @@ import express, { Response, Router } from 'express';
 import { AuthRequest, requireAdmin, requireAuth } from '../middleware/auth';
 import { getDownloadHealth } from '../lib/downloadHealth';
 import { getMailer } from '../lib/mailer';
-import { ownerEmail } from '../lib/subtitleAlerts';
-import prisma from '../db';
+import { ownerAddress } from '../lib/subtitleAlerts';
 import {
   EMPTY_RECORD,
   UPSTREAMS,
@@ -71,8 +70,15 @@ async function youtubeRecord(): Promise<UpstreamRecord> {
  */
 router.get('/report', requireAuth, requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {
-    const [records, settings] = await Promise.all([readAll(), readAlertSettings()]);
-    const yt = await youtubeRecord();
+    // `owner` is who alerts actually reach. Shown because "it is configured"
+    // and "it will reach a person" are different claims, and only the second
+    // one matters.
+    const [records, settings, yt, owner] = await Promise.all([
+      readAll(),
+      readAlertSettings(),
+      youtubeRecord(),
+      ownerAddress(),
+    ]);
 
     // One instant for every row: `stateOf` is now time-dependent, and grading
     // two services in the same response against different clocks would be a
@@ -100,15 +106,6 @@ router.get('/report', requireAuth, requireAdmin, async (_req: AuthRequest, res: 
         ...rec,
       };
     });
-
-    // Who alerts actually reach. Shown because "it is configured" and "it will
-    // reach a person" are different claims, and only the second one matters.
-    const owner = ownerEmail(
-      await prisma.user.findMany({
-        where: { isAdmin: true },
-        select: { id: true, email: true, emailVerifiedAt: true },
-      }),
-    );
 
     // The next start is computed here so the page shows a DATE: a mistyped
     // cron then reads as a wrong day on screen instead of an unexpected mail.

@@ -187,9 +187,9 @@ it describes about the person running it.
 4. Skim `README.md` and this file for stale mentions of the old behaviour
    and update them - including any **number** your change invalidates (step
    counts, mutation-row counts, corpus sizes, coverage percentages).
-5. If you touched `shareCompare()` in `Compare.svelte` or `shareMyList()`
-   in `WatchListSidebar.svelte`, manually verify the share button still
-   exports a reasonable image - both functions are DOM-clone-heavy and
+5. If you touched `shareCompare()` in `Compare.svelte`, `shareMyList()`
+   in `WatchListSidebar.svelte` or `exportJpeg` in `lib/shareImage.ts`, manually verify the share button still
+   exports a reasonable image - the share functions are DOM-clone-heavy and
    brittle to layout changes.
 6. **Clean up Playwright screenshots** at the repo root:
    `rm compare-*.png randomize-*.png home-*.png home-desktop-after-gap-fix.png 2>/dev/null`
@@ -221,7 +221,7 @@ py -3.13 -u tools/tests/run_all.py --skip-burned-in
 ```
 
 The backend's `/api/auth/*` rate limiter (20 req/min in prod) is **disabled
-when `NODE_ENV !== 'production'`** so rapid signups during tests don't trip it.
+when `NODE_ENV` is `development` or unset** (`isDevEnv`, `lib/rateLimits.ts`) so rapid signups during tests don't trip it.
 
 ### Is the suite load-bearing? The mutation audit
 
@@ -565,9 +565,9 @@ Every table and column, and why each cached row is persisted, is in
 #### Reading from the API - `src/lib/remote.ts`
 
 **New remote reads go through this; old raw `fetch` calls are converted as they
-are touched** (Home, Randomize's season load, Compare, Login/SignUp, the
-options store and the playback prewarm were, on 2026-10-13; the grid's
-translation calls, the Options modal and ResetPassword still are not). Before it existed there were 23 silent `catch {}` blocks and **zero**
+are touched** (still raw: the Options modal's account read, the trailer
+player's subtitle check and dismiss calls, the options PUT and the player's
+`/playback/stop`). Before it existed there were 23 silent `catch {}` blocks and **zero**
 `AbortSignal` in the whole frontend, so any hang was infinite by omission and
 any failure rendered as an empty page. That is what
 made an outage impossible to diagnose: no timeout, no message, no retry, nothing
@@ -582,6 +582,8 @@ it doesn't".
   one stall into three. `budgetMs` caps the total rather than letting attempts
   multiply worst-case.
 - `apiJson<T>(...)` - the same, parsed.
+- `postJson(path, body, { token, label })` - POSTs that send mail, spend codes
+  or rotate tokens: never retried, and a 5xx is an answer (its body is the message).
 - `ApiError { kind: 'timeout' | 'network' | 'http', status?, unreachable }` -
   callers need to tell "couldn't reach the server" apart from "the server said
   no", because they mean different things on screen. Compare's is the clearest

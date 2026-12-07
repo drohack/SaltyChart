@@ -52,10 +52,22 @@ export function closestDatedEpisode<T extends DatedEpisode>(
 }
 
 function earlier(a: DatedEpisode, b: DatedEpisode): boolean {
+  return compareEpisodeOrder(a, b) < 0;
+}
+
+/**
+ * Episode order: season number, then episode number, a missing one read as 0.
+ * The one definition, so the air-date tier's tie-break and the season-marker
+ * tier's "first episode" in routes/jellyfin.ts cannot disagree on which of two
+ * episodes comes first.
+ */
+export function compareEpisodeOrder(a: DatedEpisode, b: DatedEpisode): number {
   const sa = a.ParentIndexNumber ?? 0;
   const sb = b.ParentIndexNumber ?? 0;
-  if (sa !== sb) return sa < sb;
-  return (a.IndexNumber ?? 0) < (b.IndexNumber ?? 0);
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  const ia = a.IndexNumber ?? 0;
+  const ib = b.IndexNumber ?? 0;
+  return ia < ib ? -1 : ia > ib ? 1 : 0;
 }
 
 /**
@@ -72,6 +84,25 @@ function earlier(a: DatedEpisode, b: DatedEpisode): boolean {
  * There is no middle.
  */
 export const AIR_DATE_TOLERANCE_MS = 31 * 24 * 60 * 60 * 1000;
+
+/**
+ * The `yyyy-mm-dd` day at the start of a date string, taken verbatim; null for
+ * anything else. Verbatim on purpose: Jellyfin renders TMDB's release day as
+ * local-midnight-in-UTC (`2025-04-29T05:00:00Z`), so parsing the timestamp and
+ * flooring it in the wrong zone can shift a day.
+ */
+export function dayOf(v: unknown): string | null {
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null;
+}
+
+/** |candidate premiere - entry premiere| in ms; null whenever either side is unknown. */
+export function premiereDelta(premiereDate: string | null | undefined, airDateMs: number | null | undefined): number | null {
+  if (!premiereDate || airDateMs == null) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(premiereDate);
+  if (!m) return null;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  return Number.isFinite(ms) ? Math.abs(ms - airDateMs) : null;
+}
 
 /** AniList's partial date, read as the earliest day it could mean. */
 export function anilistDateToMs(

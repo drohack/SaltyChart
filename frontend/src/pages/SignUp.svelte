@@ -1,7 +1,8 @@
 <script lang="ts">
 import { authToken, userName } from '../stores/auth';
 import { apiFetch, QUICK } from '../lib/remote';
-import { options } from '../stores/options';
+import { navigate } from '../lib/navigate';
+import { options, putOptions } from '../stores/options';
 import { get } from 'svelte/store';
 
   let username = '';
@@ -57,14 +58,7 @@ import { get } from 'svelte/store';
     // already been read and applied. A failure is not fatal - the account exists
     // and the user just gets defaults, exactly as before.
     try {
-      const saved = await fetch('/api/options', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${data.token}`
-        },
-        body: JSON.stringify(get(options))
-      });
+      const saved = await putOptions(data.token, get(options));
       if (!saved.ok) {
         console.warn('[signup] could not carry guest options over:', saved.status);
       }
@@ -74,8 +68,7 @@ import { get } from 'svelte/store';
 
     authToken.set(data.token);
     userName.set(data.username);
-    window.history.pushState({}, '', '/');
-    dispatchEvent(new PopStateEvent('popstate'));
+    navigate('/');
   }
 </script>
 
@@ -87,5 +80,5 @@ import { get } from 'svelte/store';
   <input bind:this={userInput} class="input w-full" placeholder="Username" bind:value={username} />
   <input class="input w-full" type="password" placeholder="Password" bind:value={password} />
   <button class="btn btn-primary w-full" type="submit" disabled={busy}>Create Account</button>
-  <p class="text-sm text-center">Already have an account? <a href="/login" class="link" on:click|preventDefault={() => { window.history.pushState({}, '', '/login'); dispatchEvent(new PopStateEvent('popstate')); }}>Log in here</a></p>
+  <p class="text-sm text-center">Already have an account? <a href="/login" class="link" on:click|preventDefault={() => navigate('/login')}>Log in here</a></p>
 </form>

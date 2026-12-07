@@ -42,7 +42,7 @@ Usage:
   # Dry run (list trailers without translating)
   python local_translate.py --server http://192.168.1.X:8085 -u user -p pass --dry-run
 
-  # Translate a single video (no AniList fetch needed)
+  # Translate a single video (no season list needed)
   python local_translate.py --server http://192.168.1.X:8085 --video 9OWMV9XrZ8k --no-upload
 
   # Force CPU / different model
@@ -60,7 +60,7 @@ Flags:
   --year             e.g. 2026 (default: auto-detect)
   --model            Whisper model (default: large-v3)
   --device           cuda or cpu (default: auto-detect)
-  --video            Translate a single YouTube video ID (skips AniList)
+  --video            Translate a single YouTube video ID (skips the season list)
   --no-upload        Translate locally without uploading to server
   --dry-run          List eligible trailers without translating
   --force            Force re-translation even if cached
@@ -117,7 +117,7 @@ import bench_pipeline as bp
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend", "scripts"))
 from translate_stream import (DOWNLOAD_DELAY_DEFAULT, is_bot_block, classify_error,  # noqa: E402
                               run_verdict, ensure_ytdlp_current, MODEL_RANK,
-                              download_with_retry)
+                              download_with_retry, fetch_season)
 
 # Run-wide tallies for the exit verdict - see run_verdict. Per-season counters
 # were printed and discarded, which is how four Sunday runs with ~46 of 49
@@ -128,86 +128,11 @@ RUN_STATS = {"attempted": 0, "errors": 0, "kinds": {}, "aborted": False,
 
 
 # ---------------------------------------------------------------------------
-# AniList
+# Season filter
 # ---------------------------------------------------------------------------
-
-ANILIST_URL = "https://graphql.anilist.co"
-
-ANILIST_QUERY = """
-query ($page: Int, $perPage: Int, $season: MediaSeason, $seasonYear: Int) {
-  Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
-    media(season: $season, seasonYear: $seasonYear, type: ANIME) {
-      id
-      title { romaji english }
-      isAdult
-      format
-      trailer { id site }
-      relations { edges { relationType } }
-    }
-  }
-}
-"""
 
 ELIGIBLE_FORMATS = {"TV", "TV_SHORT", "OVA", "ONA", "SPECIAL"}
 SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPINOFF"}
-
-
-#: Stop before this many pages whatever upstream claims. A season is 3-4 pages
-#: at perPage 50; this is a runaway guard, not a limit anyone should reach.
-MAX_SEASON_PAGES = 20
-PER_PAGE = 50
-
-
-def fetch_season_anime(season: str, year: int) -> list:
-    """Fetch all anime for a season from AniList (paginated).
-
-    Stops on a SHORT PAGE, never on `hasNextPage`. That field does not describe
-    the filtered result set for this query: measured live, a 113-entry season
-    reports `total: 5000, lastPage: 100, hasNextPage: true` on page 1 and keeps
-    saying so. This loop used to believe it and walked all 100 pages, ~97 of
-    them empty, at one second apart - about 100 requests per season, three
-    seasons per run, every Sunday, against a 30/min budget shared with the whole
-    house. The backend had the identical bug in routes/anime.ts.
-    """
-    all_media = []
-    page = 1
-
-    while page <= MAX_SEASON_PAGES:
-        variables = {"page": page, "perPage": PER_PAGE, "season": season, "seasonYear": year}
-        body = json.dumps({"query": ANILIST_QUERY, "variables": variables}).encode()
-        req = urllib.request.Request(
-            ANILIST_URL,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "SaltyChart/1.0 (local-translate)",
-            },
-        )
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    data = json.loads(resp.read().decode())
-                break
-            except Exception as e:
-                if attempt == 2:
-                    print(f"  [ERROR] AniList failed after 3 attempts: {e}")
-                    return all_media
-                time.sleep((attempt + 1) * 5)
-
-        page_data = data.get("data", {}).get("Page", {})
-        media = page_data.get("media", [])
-        all_media.extend(media)
-        if len(media) < PER_PAGE:
-            break
-        page += 1
-        time.sleep(1)
-    else:
-        print(f"  [WARN] {season} {year}: hit the {MAX_SEASON_PAGES}-page cap "
-              f"with {len(all_media)} entries", flush=True)
-
-    return all_media
 
 
 def is_sequel(show: dict) -> bool:
@@ -1141,7 +1066,7 @@ def main():
     parser.add_argument("--model", type=str, default="large-v3", help="Whisper model (default: large-v3)")
     parser.add_argument("--device", type=str, default=None, help="Device: cuda, cpu (default: auto-detect)")
     parser.add_argument("--dry-run", action="store_true", help="List trailers without translating")
-    parser.add_argument("--video", type=str, help="Translate a single YouTube video ID (skip AniList fetch)")
+    parser.add_argument("--video", type=str, help="Translate a single YouTube video ID (skip the season list)")
     parser.add_argument("--no-upload", action="store_true", help="Translate but don't upload to server")
     parser.add_argument("--no-update", action="store_true",
                         help="Skip the yt-dlp self-upgrade at the start of the run (best-effort; "
@@ -1398,8 +1323,8 @@ def main():
         print(f"[local] === SEASON {si}/{ns}: {season} {year} {'=' * 40}")
 
         # Fetch anime
-        print("[local] Fetching anime list from AniList...")
-        anime = fetch_season_anime(season, year)
+        print(f"[local] Fetching the season list from {server}...")
+        anime = fetch_season(server, season, year)
         print(f"[local] Found {len(anime)} total anime for {season} {year}")
 
         eligible = filter_eligible(anime)

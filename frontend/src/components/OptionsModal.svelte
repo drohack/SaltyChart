@@ -3,6 +3,7 @@
   import type { Theme, TitleLanguage } from '../stores/options';
   import { authToken } from '../stores/auth';
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
+  import { postJson } from '../lib/remote';
 
 
   const themeOptions: { value: Theme; label: string }[] = [
@@ -89,6 +90,20 @@
   /** Set by the `sc:open-account` event before this modal is told to open. */
   let accountRequested = false;
 
+  // Load the account each time the modal opens: the section renders only once
+  // it has answered. Arriving via the Account link on /admin/users opens the
+  // section too; consumed on read so a later manual open is not forced open.
+  let lastOpenState = false;
+  $: if (open && !lastOpenState) {
+    lastOpenState = true;
+    if ($authToken) loadAccount();
+    if (accountRequested) {
+      accountOpen = true;
+      accountRequested = false;
+    }
+  }
+  $: if (!open) lastOpenState = false;
+
   let currentPassword = '';
   let nextPassword = '';
   let confirmPassword = '';
@@ -133,18 +148,17 @@
     // in progress, or that a verification step existed at all.
     accountMessage = `Sending a code to ${emailInput.trim()}...`;
     try {
-      const res = await fetch('/api/auth/email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-        body: JSON.stringify({ email: emailInput.trim(), currentPassword: emailPassword }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const { ok, data } = await postJson(
+        '/api/auth/email',
+        { email: emailInput.trim(), currentPassword: emailPassword },
+        { token: $authToken, label: 'account email' }
+      );
+      if (!ok) {
         accountMessage = '';
-        accountError = data.error || 'Could not save that address.';
+        accountError = data?.error || 'Could not save that address.';
         return;
       }
-      emailHint = data.hint || emailInput.trim();
+      emailHint = data?.hint || emailInput.trim();
       emailPassword = '';
       awaitingCode = true;
       accountMessage = `Code sent to ${emailHint}. Enter it below to finish - the address does nothing until you do.`;
@@ -170,14 +184,13 @@
     }
     accountBusy = true;
     try {
-      const res = await fetch('/api/auth/email/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-        body: JSON.stringify({ code: emailCode.trim() }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        accountError = data.error || 'That code did not work.';
+      const { ok, data } = await postJson(
+        '/api/auth/email/verify',
+        { code: emailCode.trim() },
+        { token: $authToken, label: 'account email verify' }
+      );
+      if (!ok) {
+        accountError = data?.error || 'That code did not work.';
         return;
       }
       emailCode = '';
@@ -207,24 +220,19 @@
     }
     accountBusy = true;
     try {
-      const res = await fetch('/api/auth/change-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-        body: JSON.stringify({
-          currentPassword,
-          newPassword: nextPassword,
-          confirmPassword,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        passwordError = data.error || 'Could not change the password.';
+      const { ok, data } = await postJson(
+        '/api/auth/change-password',
+        { currentPassword, newPassword: nextPassword, confirmPassword },
+        { token: $authToken, label: 'change password' }
+      );
+      if (!ok) {
+        passwordError = data?.error || 'Could not change the password.';
         return;
       }
       // The server rotates the token version, so every OTHER session is now
       // dead. It hands back a fresh token so this one keeps working - which is
       // the point of changing a password you think someone else knows.
-      if (data.token) authToken.set(data.token);
+      if (data?.token) authToken.set(data.token);
       currentPassword = '';
       nextPassword = '';
       confirmPassword = '';

@@ -1,8 +1,8 @@
 <script lang="ts">
 import { options } from '../stores/options';
 import { titleIn } from '../lib/titles';
+import { apiFetch, ApiError, QUICK } from '../lib/remote';
 import DOMPurify from 'dompurify';
-// Reactive trigger so title-language changes re-render grid
 
   export let anime: any[] = [];
   export let hideSequels: boolean = false;
@@ -29,8 +29,32 @@ import DOMPurify from 'dompurify';
   }
 
   // ------------------------------------------------------------------
-  // Mark-as-watched helper
+  // The two card buttons: one PATCH, differing only in `watched`
   // ------------------------------------------------------------------
+
+  /**
+   * Whether the server took it. An answer that is not a success (a 4xx, or a
+   * 5xx still failing after `apiFetch`'s retries) is `false`; a timeout or a
+   * dropped connection throws, so the caller can tell the two apart.
+   */
+  async function patchWatched(show: any, watched: boolean): Promise<boolean> {
+    const { season, year } = get(seasonYear);
+    await beforeListWrite();
+    try {
+      const res = await apiFetch('/api/list/watched', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${$authToken}`
+        },
+        body: JSON.stringify({ season, year, mediaId: show.id, watched })
+      }, { timeoutMs: QUICK, label: watched ? 'mark watched' : 'add to list' });
+      return res.ok;
+    } catch (e) {
+      if (e instanceof ApiError && e.kind === 'http') return false;
+      throw e;
+    }
+  }
 
   async function markAsWatched(show: any) {
     if (!$authToken) {
@@ -38,19 +62,8 @@ import DOMPurify from 'dompurify';
       return;
     }
 
-    const { season, year } = get(seasonYear);
-
     try {
-      await beforeListWrite();
-      const res = await fetch('/api/list/watched', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${$authToken}`
-        },
-        body: JSON.stringify({ season, year, mediaId: show.id, watched: true })
-      });
-      if (res.ok) {
+      if (await patchWatched(show, true)) {
         inListIds.add(show.id);
         showToast('Marked as watched');
         dispatch('watched', show.id);
@@ -72,19 +85,8 @@ import DOMPurify from 'dompurify';
 
     if (inListIds.has(show.id)) return;
 
-    const { season, year } = get(seasonYear);
-
     try {
-      await beforeListWrite();
-      const res = await fetch('/api/list/watched', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${$authToken}`
-        },
-        body: JSON.stringify({ season, year, mediaId: show.id, watched: false })
-      });
-      if (res.ok) {
+      if (await patchWatched(show, false)) {
         inListIds.add(show.id);
         showToast('Added to My List');
         // Home re-reads the list, then opens the show to name if Prompt rename is on.
@@ -127,8 +129,9 @@ import DOMPurify from 'dompurify';
     return relationTags(show.relations).length > 0;
   }
 
-  function getDisplayTitle(show: any): string {
-    return titleIn(show.title, $options.titleLanguage);
+  /** `lang` is an argument so Svelte re-renders every title on a language switch. */
+  function getDisplayTitle(show: any, lang: string): string {
+    return titleIn(show.title, lang);
   }
 
   $: displayedAnime = (() => {
@@ -164,10 +167,6 @@ const dispatch = createEventDispatcher();
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
-
-  function formatUnix(ts: number): string {
-    return formatDate(ts);
-  }
 
   function formatYMD(d: any): string {
     if (!d || !d.year) return '';
@@ -242,7 +241,6 @@ const dispatch = createEventDispatcher();
 <!-- Responsive grid: 1 column, 2 columns at >=1122px, 3 columns at >=1732px -->
 <div class="grid grid-cols-1 2cols:grid-cols-2 3cols:grid-cols-3 gap-6" role="list">
   {#each displayedAnime as show (show.id)}
-    {#key show.id}
     <!-- Card -->
     <div
       class="relative flex flex-col bg-base-100 shadow rounded-lg overflow-hidden h-full"
@@ -260,19 +258,17 @@ const dispatch = createEventDispatcher();
       {/if}
       <!-- Title row with copy button -->
       <div class="flex items-center justify-between px-3 py-2 border-b border-base-300">
-        {#key $options.titleLanguage + '-' + show.id}
-          <h3
-            class="anime-title m-0 text-xl md:text-xl leading-tight whitespace-normal break-words"
-            title={getDisplayTitle(show)}
-          >
-            {getDisplayTitle(show)}
-          </h3>
-        {/key}
+        <h3
+          class="anime-title m-0 text-xl md:text-xl leading-tight whitespace-normal break-words"
+          title={getDisplayTitle(show, $options.titleLanguage)}
+        >
+          {getDisplayTitle(show, $options.titleLanguage)}
+        </h3>
         <button
           class="btn btn-ghost btn-sm p-1"
           aria-label="Copy title"
           on:click={() => {
-            const text = getDisplayTitle(show);
+            const text = getDisplayTitle(show, $options.titleLanguage);
             navigator.clipboard.writeText(text);
             showToast(`${text} copied to clipboard`);
           }}
@@ -293,7 +289,7 @@ const dispatch = createEventDispatcher();
         <button
           type="button"
           class="relative shrink-0 w-32 md:w-40 rounded overflow-hidden flex items-stretch cursor-pointer"
-          aria-label={`Open ${getDisplayTitle(show)}`}
+          aria-label={`Open ${getDisplayTitle(show, $options.titleLanguage)}`}
           data-open-show
           on:click={() => dispatch('openname', show)}
         >
@@ -326,7 +322,7 @@ const dispatch = createEventDispatcher();
                named, or the show would be announced twice. -->
           <button
             class="relative flex-1 aspect-video rounded overflow-hidden cursor-pointer"
-            aria-label={`Play trailer for ${getDisplayTitle(show)}`}
+            aria-label={`Play trailer for ${getDisplayTitle(show, $options.titleLanguage)}`}
             on:click={() => dispatch('open', show)}
           >
             <img
@@ -358,7 +354,7 @@ const dispatch = createEventDispatcher();
       {#if show.nextAiringEpisode}
         <div class="px-3 py-1 text-sm text-base-content/70 flex justify-between items-center">
           <span>
-            Next episode {show.nextAiringEpisode.episode} airs {formatUnix(show.nextAiringEpisode.airingAt)}
+            Next episode {show.nextAiringEpisode.episode} airs {formatDate(show.nextAiringEpisode.airingAt)}
           </span>
           {#if getSourceLabel(show.source)}
             <span class="ml-4 whitespace-nowrap">Source: {getSourceLabel(show.source)}</span>
@@ -432,9 +428,7 @@ const dispatch = createEventDispatcher();
         <div class="flex-1" />
       {/if}
 
-      <!-- Mark-as-watched button moved to tag row above -->
     </div>
-    {/key}
   {/each}
 </div>
 

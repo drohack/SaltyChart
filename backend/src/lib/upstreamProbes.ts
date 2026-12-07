@@ -23,13 +23,13 @@
  */
 import prisma from '../db';
 import { getSystemApi } from '@jellyfin/sdk/lib/utils/api/system-api';
-import { getItemLookupApi } from '@jellyfin/sdk/lib/utils/api/item-lookup-api';
+import { remoteSearch } from './remoteIdentity';
 import { jellyfinApi } from './jellyfinApi';
 import { getJellyfinConfig } from '../routes/jellyfin';
 import { getSonarrConfig, testSonarr } from './sonarrApi';
-import { skyhookSearch } from './skyhookIdentity';
+import { skyhookProbeSearch } from './skyhookIdentity';
 import { pingAniList } from '../routes/anime';
-import { getMailer, type Mailer } from './mailer';
+import { getMailer } from './mailer';
 import {
   CONFIRM_RETRY_MS,
   EMPTY_RECORD,
@@ -54,9 +54,8 @@ function reasonOf(err: any): string {
 /**
  * A term skyhook has always matched. Chosen deliberately: an empty result for a
  * well-known series means our request was rejected or the index is broken, and
- * that is the failure we need to see. `skyhookSearch` (not `skyhookShow`) -
- * shows are memoised for the process lifetime, so a repeat show probe would be
- * answered from cache and test nothing.
+ * that is the failure we need to see. Asked through `skyhookProbeSearch`, the
+ * client's own transport without its cache, so every check really asks.
  */
 const SKYHOOK_PROBE_TERM = 'Frieren';
 
@@ -92,8 +91,8 @@ export function parseFetchedAt(raw: string | null | undefined): number | null {
 export const PROBES: Record<string, () => Promise<ProbeResult>> = {
   async skyhook() {
     try {
-      const results = await skyhookSearch(SKYHOOK_PROBE_TERM);
-      if (results.length === 0) {
+      const found = await skyhookProbeSearch(SKYHOOK_PROBE_TERM);
+      if (found === 0) {
         return { ok: false, reason: `search for "${SKYHOOK_PROBE_TERM}" returned nothing - the client is being refused, or the index is empty` };
       }
       return { ok: true };
@@ -128,13 +127,10 @@ export const PROBES: Record<string, () => Promise<ProbeResult>> = {
     if (!cfg) return { ok: true, skipped: 'no Jellyfin server configured' };
     try {
       const api = await jellyfinApi(cfg);
-      // The SAME request shape `remoteIdentity.searchOne` sends, field for
-      // field, including IncludeDisabledProviders - a probe that sends
-      // something else grades a program we do not ship.
-      const { data } = await getItemLookupApi(api).getSeriesRemoteSearchResults(
-        { seriesInfoRemoteSearchQuery: { SearchInfo: { Name: 'Frieren' }, IncludeDisabledProviders: true } },
-        { timeout: 30_000 },
-      );
+      // Through `remoteIdentity.remoteSearch`, the function the resolver
+      // searches with - a probe that sends something else grades a program we
+      // do not ship.
+      const data = await remoteSearch(api, 'tv', { Name: 'Frieren' }, 30_000);
       if (!Array.isArray(data) || data.length === 0) {
         return { ok: false, reason: 'Jellyfin answered, but its remote search returned nothing - the metadata provider is not responding' };
       }
@@ -147,8 +143,11 @@ export const PROBES: Record<string, () => Promise<ProbeResult>> = {
   async sonarr() {
     const cfg = await getSonarrConfig();
     if (!cfg) return { ok: true, skipped: 'no Sonarr server configured' };
-    const res = await testSonarr(cfg);
-    return res.ok ? { ok: true } : { ok: false, reason: String(res.error ?? 'Sonarr did not answer').slice(0, 300) };
+    // Recording off: this loop records the result once, with its status.
+    const res = await testSonarr(cfg, { record: false });
+    return res.ok
+      ? { ok: true }
+      : { ok: false, reason: String(res.error ?? 'Sonarr did not answer').slice(0, 300), status: res.status };
   },
 
   async animeIdMap() {
@@ -169,12 +168,8 @@ export const PROBES: Record<string, () => Promise<ProbeResult>> = {
   },
 
   async smtp() {
-    const mailer = getMailer() as Mailer & { verify?: () => Promise<void> };
+    const mailer = getMailer();
     if (!mailer.configured()) return { ok: true, skipped: 'SMTP is not configured' };
-    if (typeof mailer.verify !== 'function') {
-      // Honest rather than green: we could not check, so say so.
-      return { ok: true, skipped: 'this mailer cannot be verified' };
-    }
     try {
       await mailer.verify();
       return { ok: true };
@@ -222,47 +217,33 @@ export function probeDue(
 export async function runDueProbes(force = false): Promise<string> {
   const now = Date.now();
   const records = await readAll();
-  let ran = 0;
-  let failed = 0;
-  let skipped = 0;
   const notDue: string[] = [];
+  const due = UPSTREAMS.filter((spec) => {
+    if (!PROBES[spec.id]) return false;
+    if (probeDue(spec, records[spec.id] ?? { ...EMPTY_RECORD }, now, force)) return true;
+    notDue.push(spec.id);
+    return false;
+  });
 
-  for (const spec of UPSTREAMS) {
-    const probe = PROBES[spec.id];
-    if (!probe) continue;
-    const rec = records[spec.id] ?? { ...EMPTY_RECORD };
-    if (!probeDue(spec, rec, now, force)) {
-      notDue.push(spec.id);
-      continue;
-    }
+  // Together, not one after another: each asks a different host, so "Check
+  // now" waits for the slowest probe rather than the sum. The records still
+  // land one at a time (`serialized` in upstreamHealth.ts).
+  const results = await Promise.all(due.map(async (spec) => {
     let res: ProbeResult;
     try {
-      res = await probe();
+      res = await PROBES[spec.id]();
     } catch (err) {
       // A probe that throws is itself a failure signal, not a crash.
       res = { ok: false, reason: reasonOf(err), status: statusOf(err) };
     }
-    ran++;
-    if (res.skipped) {
-      skipped++;
-      await recordSkip(spec.id, res.skipped);
-      continue;
-    }
-    if (!res.ok) failed++;
-    await recordUpstream(spec.id, res.ok, { reason: res.reason, status: res.status ?? null });
-  }
+    if (res.skipped) await recordSkip(spec.id, res.skipped);
+    else await recordUpstream(spec.id, res.ok, { reason: res.reason, status: res.status ?? null });
+    return res;
+  }));
 
+  const ran = results.length;
+  const skipped = results.filter((r) => r.skipped).length;
+  const failed = results.filter((r) => !r.skipped && !r.ok).length;
   return `[upstream] probes: ${ran} run, ${failed} failing, ${skipped} not configured` +
     (notDue.length ? `, ${notDue.length} not due (${notDue.join(', ')})` : '');
-}
-
-/** Every service that declares a probe interval must have one implemented. */
-export function missingProbes(): string[] {
-  return UPSTREAMS.filter((u) => !u.passiveOnly && !PROBES[u.id]).map((u) => u.id);
-}
-
-/** Probes defined for services that are not in the registry at all. */
-export function orphanProbes(): string[] {
-  const ids = new Set(UPSTREAMS.map((u) => u.id));
-  return Object.keys(PROBES).filter((id) => !ids.has(id));
 }

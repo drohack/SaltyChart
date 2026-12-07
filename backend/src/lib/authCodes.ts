@@ -32,8 +32,8 @@ export const MAX_ATTEMPTS = 5;
 /** Issued codes per account per hour. Bounds the attempt budget above. */
 export const MAX_CODES_PER_HOUR = 3;
 
-/** bcrypt cost. Matches `SALT_ROUNDS` in routes/auth.ts - one hash per verify. */
-const SALT_ROUNDS = 10;
+/** bcrypt cost, for passwords and codes alike - one hash per verify. */
+export const SALT_ROUNDS = 10;
 
 /** What a stored code row must expose. Structural, not Prisma's type. */
 export interface StoredCode {
@@ -151,7 +151,7 @@ export function mayIssueCode(recent: StoredCode[], now: Date): boolean {
 /**
  * A display hint for an address we will not show in full.
  *
- * `grayson@example.com` -> `g*****n@example.com`. Enough for the owner to
+ * `someone@example.com` -> `s*****e@example.com`. Enough for the owner to
  * recognise which inbox to open, not enough to hand a stranger the address.
  * A short local part degrades to all stars rather than leaking its only letters.
  */

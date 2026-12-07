@@ -1,4 +1,5 @@
 import prisma from '../db';
+import { setAppConfig } from './appConfig';
 import type { Api } from '@jellyfin/sdk/lib/api';
 import { getItemsApi } from '@jellyfin/sdk/lib/utils/api/items-api';
 import { BaseItemKind } from '@jellyfin/sdk/lib/generated-client/models/base-item-kind';
@@ -35,9 +36,10 @@ let _films: { byTmdb: Record<string, FilmEntry>; expires: number } | null = null
 let _filmsInFlight: Promise<Record<string, FilmEntry>> | null = null;
 let _restore: Promise<void> | null = null;
 
-async function fetchFilmIndex(api: Api): Promise<Record<string, FilmEntry>> {
+async function fetchFilmIndex(api: Api, userId?: string): Promise<Record<string, FilmEntry>> {
   const { data } = await getItemsApi(api).getItems(
     {
+      ...(userId ? { userId } : {}),
       includeItemTypes: [BaseItemKind.Movie],
       recursive: true,
       fields: [ItemFields.ProviderIds],
@@ -65,11 +67,7 @@ async function loadPersisted(): Promise<string | null> {
 }
 
 async function savePersisted(value: string): Promise<void> {
-  await prisma.appConfig.upsert({
-    where: { key: FILM_INDEX_KEY },
-    update: { value },
-    create: { key: FILM_INDEX_KEY, value },
-  });
+  await setAppConfig(FILM_INDEX_KEY, value);
 }
 
 let _fetch = fetchFilmIndex;
@@ -83,7 +81,12 @@ function restoreOnce(): Promise<void> {
       try {
         const raw = await _load();
         if (raw && !_films) {
-          _films = { byTmdb: JSON.parse(raw), expires: 0 };
+          // Saved as `{ at, byTmdb }`, so a restart inside the TTL asks Jellyfin
+          // nothing. A bare map (saved before the time was) reads as expired.
+          const saved = JSON.parse(raw);
+          _films = typeof saved?.at === 'number' && saved.byTmdb
+            ? { byTmdb: saved.byTmdb, expires: saved.at + FILM_TTL_MS }
+            : { byTmdb: saved, expires: 0 };
         }
       } catch {
         /* a missing or malformed row just means a cold fetch */
@@ -100,13 +103,14 @@ function restoreOnce(): Promise<void> {
  * the check and each started its own ~6,600-item fetch. `getSeriesLibraryFresh`
  * only ever avoided this by keeping its check and set adjacent.
  */
-function startRefresh(api: Api): Promise<Record<string, FilmEntry>> {
+function startRefresh(api: Api, userId?: string): Promise<Record<string, FilmEntry>> {
   if (!_filmsInFlight) {
     _filmsInFlight = (async () => {
       try {
-        const byTmdb = await _fetch(api);
-        _films = { byTmdb, expires: Date.now() + FILM_TTL_MS };
-        await _save(JSON.stringify(byTmdb));
+        const byTmdb = await _fetch(api, userId);
+        const at = Date.now();
+        _films = { byTmdb, expires: at + FILM_TTL_MS };
+        await _save(JSON.stringify({ at, byTmdb }));
         console.log(`[jellyfin] film index: ${Object.keys(byTmdb).length} films with a TMDB id`);
         return byTmdb;
       } catch (err: any) {
@@ -126,16 +130,19 @@ function startRefresh(api: Api): Promise<Record<string, FilmEntry>> {
 /**
  * TMDB film id -> the item in the library, cached and persisted.
  *
+ * `userId` is the playback account (`libraryFilms` in routes/jellyfin.ts):
+ * listed without one, Jellyfin returns some films as their collection folders.
+ *
  * Persisted for the same reason as the series library: the load it avoids is
  * *caused* by restarts, so an in-memory-only copy is empty exactly when it is
  * needed. Serves stale while refreshing behind, like everything else here.
  */
-export async function getFilmIndex(api: Api): Promise<Record<string, FilmEntry>> {
+export async function getFilmIndex(api: Api, userId?: string): Promise<Record<string, FilmEntry>> {
   if (_films && _films.expires > Date.now()) return _films.byTmdb;
   if (!_films) await restoreOnce();
   if (_films && _films.expires > Date.now()) return _films.byTmdb;
 
-  const refresh = startRefresh(api);
+  const refresh = startRefresh(api, userId);
   // Stale-while-revalidate: an expired copy is served immediately.
   if (_films && Object.keys(_films.byTmdb).length) return _films.byTmdb;
   return refresh;

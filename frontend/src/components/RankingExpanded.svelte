@@ -32,8 +32,9 @@
     try { localStorage.setItem(viewKey, v); } catch { /* a layout preference; fine to lose */ }
   }
 
-  function title(item: any): string {
-    return displayTitle(item, $options.titleLanguage);
+  /** `lang` is an argument so Svelte re-renders every title on a language switch. */
+  function title(item: any, lang: string): string {
+    return displayTitle(item, lang);
   }
 
   $: placingIdx = placingId == null ? -1 : list.findIndex((it) => it.id === placingId);
@@ -207,10 +208,10 @@
         aria-pressed={view === 'list'} on:click={() => setView('list')}>List</button>
     </div>
     {#if placingIdx !== -1}
-      <span class="text-sm ml-2 min-w-0 flex-1 flex items-baseline gap-1.5" title={title(list[placingIdx])}>
+      <span class="text-sm ml-2 min-w-0 flex-1 flex items-baseline gap-1.5" title={title(list[placingIdx], $options.titleLanguage)}>
         <!-- The name keeps its room and the hint gives way first: the hint
              only repeats what the rail already said. -->
-        <b class="text-primary truncate shrink-0 max-w-[65%]">{title(list[placingIdx])}</b>
+        <b class="text-primary truncate shrink-0 max-w-[65%]">{title(list[placingIdx], $options.titleLanguage)}</b>
         <b class="text-primary shrink-0">is #{placingIdx + 1}</b>
         <span class="opacity-70 min-w-0 truncate hidden xl:inline">- click a show to put it {view === 'list' ? 'above' : 'before'} that one, or</span>
       </span>
@@ -253,7 +254,7 @@
             class:opacity-40={dragIdx === i}
             data-rank-board-row={item.id}
             data-drag-idx={i}
-            title={title(item)}
+            title={title(item, $options.titleLanguage)}
             on:pointerenter={() => (hoverIdx = i)}
             on:pointerleave={() => { if (hoverIdx === i) hoverIdx = -1; }}
             on:pointerdown={(e) => pressItem(e, i)}
@@ -263,7 +264,7 @@
             <img class="shrink-0 rounded-sm object-cover pointer-events-none" alt=""
               style="height: {rowH - 6}px; width: {Math.round((rowH - 6) * 0.705)}px"
               src={item.coverImage?.small ?? item.coverImage?.medium ?? item.coverImage?.large} loading="lazy" />
-            <span class={twoLines ? 'line-clamp-2 leading-tight' : 'truncate'} style="font-size: {rowFont}px">{title(item)}</span>
+            <span class={twoLines ? 'line-clamp-2 leading-tight' : 'truncate'} style="font-size: {rowFont}px">{title(item, $options.titleLanguage)}</span>
           </div>
         {/each}
         {#if placingIdx !== -1}
@@ -288,7 +289,7 @@
             class:opacity-40={dragIdx === i}
             data-rank-board-card={item.id}
             data-drag-idx={i}
-            title={title(item)}
+            title={title(item, $options.titleLanguage)}
             on:pointerenter={() => (hoverIdx = i)}
             on:pointerleave={() => { if (hoverIdx === i) hoverIdx = -1; }}
             on:pointerdown={(e) => pressItem(e, i)}
@@ -307,7 +308,7 @@
                 <!-- overflow-wrap: a word wider than a narrow poster (SNOWBALL at
                      54 shows) breaks onto the next line instead of being clipped. -->
                 <span class="font-semibold leading-tight text-white line-clamp-2 [overflow-wrap:anywhere] [text-shadow:0_1px_2px_rgb(0_0_0/0.8)]"
-                  style="font-size: {grid.w >= 140 ? 14 : 12}px">{title(item)}</span>
+                  style="font-size: {grid.w >= 140 ? 14 : 12}px">{title(item, $options.titleLanguage)}</span>
               </span>
             </div>
           </div>
@@ -334,7 +335,7 @@
     style="left: {ghost.x + 12}px; top: {ghost.y + 12}px">
     <img class="w-7 h-10 rounded-sm object-cover shrink-0" alt=""
       src={list[dragIdx]?.coverImage?.small ?? list[dragIdx]?.coverImage?.medium} />
-    <span class="text-sm font-semibold truncate">{title(list[dragIdx])}</span>
+    <span class="text-sm font-semibold truncate">{title(list[dragIdx], $options.titleLanguage)}</span>
   </div>
 {/if}
 

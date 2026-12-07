@@ -165,6 +165,23 @@ export function detectSeasonNumber(titles: string[]): number | null {
 }
 
 /**
+ * A library's series by TVDB id and by TMDB id. When two series share an id the
+ * first one wins, as it does in `matchSeries` (`library.find`), so every lookup
+ * of an id names the same series availability plays.
+ */
+export function indexByIds<T extends MatchableSeries>(
+  series: readonly T[],
+): { byTvdb: Map<string, T>; byTmdb: Map<string, T> } {
+  const byTvdb = new Map<string, T>();
+  const byTmdb = new Map<string, T>();
+  for (const s of series) {
+    if (s.tvdbId && !byTvdb.has(String(s.tvdbId))) byTvdb.set(String(s.tvdbId), s);
+    if (s.tmdbId && !byTmdb.has(String(s.tmdbId))) byTmdb.set(String(s.tmdbId), s);
+  }
+  return { byTvdb, byTmdb };
+}
+
+/**
  * Resolve one AniList entry against the library.
  *
  * **A known id is authoritative in BOTH directions.** If the caller supplies an

@@ -237,6 +237,15 @@ export function isWithinAirWindow(
 }
 
 /**
+ * The first moment `isWithinAirWindow` holds for a premiere at `startMs` - the
+ * day an `outsideAirWindow` entry joins the list. Its inverse, kept beside it so
+ * the date the page promises cannot drift from what the selection does.
+ */
+export function airWindowOpensMs(startMs: number, withinDays: number = DEFAULT_WITHIN_DAYS): number {
+  return startMs - withinDays * DAY_MS;
+}
+
+/**
  * The TVDB id we are willing to hand Sonarr, or null.
  *
  * **The filter is `tvdbId && !pending && !rejected` - NOT `confirmed`.** A
@@ -257,6 +266,16 @@ export function usableTvdbId(identity: SonarrIdentity | null | undefined): numbe
   // would silently fail to look up.
   const n = Number(identity.tvdbId);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Does including this need a human to acknowledge the match? The one rule the
+ * forced branch below, the report's "Include anyway" label and `POST /include`'s
+ * 409 all apply, so they cannot disagree. No identity at all is not
+ * "unverified" - there is nothing to acknowledge.
+ */
+export function isUnverified(identity: SonarrIdentity | null | undefined): boolean {
+  return !!identity && (identity.pending || identity.rejected || !identity.confident);
 }
 
 /**
@@ -411,7 +430,7 @@ export function selectForSonarrDetailed(
     if (forced !== undefined) {
       const forcedTitle = pickTitle(entry);
       const identity = typeof entry.id === 'number' ? resolve(entry.id) : null;
-      const unverified = !!identity && (identity.pending || identity.rejected || !identity.confident);
+      const unverified = isUnverified(identity);
       if (!forcedTitle) {
         drop('noTitle');
       } else if (!Number.isInteger(forced.tvdbId) || forced.tvdbId <= 0) {
@@ -489,14 +508,4 @@ export function selectForSonarrDetailed(
   }
 
   return { items, rejected };
-}
-
-/** Just the candidates. See `selectForSonarrDetailed` for the rejections too. */
-export function selectForSonarr(
-  shows: unknown[],
-  resolve: (anilistId: number) => SonarrIdentity,
-  now: Date,
-  opts?: SelectOptions
-): SonarrPushItem[] {
-  return selectForSonarrDetailed(shows, resolve, now, opts).items;
 }

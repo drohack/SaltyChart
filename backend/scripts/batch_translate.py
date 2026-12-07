@@ -10,9 +10,10 @@ transcription (no chunking) for better quality than the on-demand `small` model.
 Videos previously translated with `small` are automatically upgraded to `medium`.
 Will NOT downgrade a `large-v3` translation from the local GPU script.
 
-Fetches the anime list from AniList, filters to eligible shows (TV, TV_SHORT,
-OVA, ONA, SPECIAL -- skipping 18+, sequels, no-trailer), and translates each
-trailer. By default a run covers ONLY the single current-displayed season, so
+Reads the season list from the backend's /api/anime (never AniList directly,
+so the backend's AniList pacing and SeasonCache cover it), filters to eligible
+shows (TV, TV_SHORT, OVA, ONA, SPECIAL -- skipping 18+, sequels, no-trailer),
+and translates each trailer. By default a run covers ONLY the single current-displayed season, so
 it never hits YouTube with more than one season's worth of downloads;
 --all-seasons restores the old prev+current+next sweep. Downloads are
 sequential with a polite gap between trailers (--download-delay; the default is
@@ -59,7 +60,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from translate_stream import (download_audio, check_subtitles, DOWNLOAD_DELAY_DEFAULT,
                               is_bot_block, classify_error, run_verdict, ensure_ytdlp_current,
-                              MODEL_RANK)
+                              MODEL_RANK, fetch_season)
 
 # Run-wide tallies for the exit verdict. Per-season counters already existed and
 # were printed; nothing ever added them up or looked at the total, which is how a
@@ -72,84 +73,19 @@ RUN_STATS = {"attempted": 0, "errors": 0, "kinds": {}, "aborted": False}
 # 'large-v3-split' in any copy made that path rank the Sunday champion output as
 # 0 and re-transcribe the whole season for a no-op write.
 
-# ---------------------------------------------------------------------------
-# AniList GraphQL
-# ---------------------------------------------------------------------------
+# Models a batch write may replace: everything ranked at or below `small`, the
+# live daemon's model. Derived from the ladder so the upsert's WHERE cannot
+# drift from it; routes/translate.ts derives its own the same way
+# (OVERWRITABLE_MODELS in lib/subtitleReport.ts).
+OVERWRITABLE = [m for m, r in MODEL_RANK.items() if r <= MODEL_RANK["small"]]
+OVERWRITABLE_IN = ", ".join("?" for _ in OVERWRITABLE)
 
-ANILIST_URL = "https://graphql.anilist.co"
-
-ANILIST_QUERY = """
-query ($page: Int, $perPage: Int, $season: MediaSeason, $seasonYear: Int) {
-  Page(page: $page, perPage: $perPage) {
-    pageInfo { hasNextPage }
-    media(season: $season, seasonYear: $seasonYear, type: ANIME) {
-      id
-      title { romaji english }
-      isAdult
-      format
-      trailer { id site }
-      relations {
-        edges {
-          relationType
-        }
-      }
-    }
-  }
-}
-"""
+# ---------------------------------------------------------------------------
+# Season filter
+# ---------------------------------------------------------------------------
 
 ELIGIBLE_FORMATS = {"TV", "TV_SHORT", "OVA", "ONA", "SPECIAL"}
 SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPINOFF"}
-
-
-def fetch_season_anime(season: str, year: int) -> list:
-    """Fetch all anime for a season from AniList (paginated)."""
-    import urllib.request
-
-    all_media = []
-    page = 1
-
-    while True:
-        variables = {
-            "page": page,
-            "perPage": 50,
-            "season": season,
-            "seasonYear": year,
-        }
-        body = json.dumps({"query": ANILIST_QUERY, "variables": variables}).encode()
-        req = urllib.request.Request(
-            ANILIST_URL,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "SaltyChart/1.0 (batch-translate)",
-            },
-        )
-
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    data = json.loads(resp.read().decode())
-                break
-            except Exception as e:
-                if attempt == 2:
-                    print(f"  [ERROR] AniList request failed after 3 attempts: {e}")
-                    return all_media
-                wait = (attempt + 1) * 5
-                print(f"  [WARN] AniList request failed, retrying in {wait}s: {e}")
-                time.sleep(wait)
-
-        page_data = data.get("data", {}).get("Page", {})
-        media = page_data.get("media", [])
-        all_media.extend(media)
-
-        if not page_data.get("pageInfo", {}).get("hasNextPage", False):
-            break
-        page += 1
-        time.sleep(1)  # rate limit courtesy
-
-    return all_media
 
 
 def is_sequel(show: dict) -> bool:
@@ -187,12 +123,6 @@ def filter_eligible(anime_list: list) -> list:
 # ---------------------------------------------------------------------------
 
 SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
-SEASON_STARTS = {
-    "WINTER": (1, 1),   # January 1
-    "SPRING": (4, 1),   # April 1
-    "SUMMER": (7, 1),   # July 1
-    "FALL": (10, 1),    # October 1
-}
 
 
 def next_season_info() -> tuple:
@@ -294,7 +224,7 @@ def translate_video(model, video_id: str, media_id: int, conn: sqlite3.Connectio
         seg_json = json.dumps(segments)
         en_val = None if has_english is None else int(bool(has_english))
         conn.execute(
-            """INSERT INTO "SubtitleCache" ("videoId", "mediaId", "modelName", "hasEnglishSubs", "segments", "lastEnCheckAt")
+            f"""INSERT INTO "SubtitleCache" ("videoId", "mediaId", "modelName", "hasEnglishSubs", "segments", "lastEnCheckAt")
                VALUES (?, ?, 'medium', ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END)
                ON CONFLICT("videoId") DO UPDATE SET
                  "mediaId" = COALESCE(excluded."mediaId", "SubtitleCache"."mediaId"),
@@ -304,9 +234,9 @@ def translate_video(model, video_id: str, media_id: int, conn: sqlite3.Connectio
                  "lastEnCheckAt" = CASE WHEN excluded."hasEnglishSubs" IS NULL
                                         THEN "SubtitleCache"."lastEnCheckAt" ELSE CURRENT_TIMESTAMP END
                WHERE "SubtitleCache"."modelName" IS NULL
-                  OR "SubtitleCache"."modelName" IN ('tiny', 'base', 'small')
+                  OR "SubtitleCache"."modelName" IN ({OVERWRITABLE_IN})
             """,
-            (video_id, media_id, en_val, seg_json, en_val),
+            (video_id, media_id, en_val, seg_json, en_val, *OVERWRITABLE),
         )
         conn.commit()
 
@@ -314,24 +244,6 @@ def translate_video(model, video_id: str, media_id: int, conn: sqlite3.Connectio
 
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
-
-
-def is_cached(video_id: str, conn: sqlite3.Connection, min_model: str = "medium") -> bool:
-    """Check if a video already has cached segments from a sufficient model.
-
-    Returns False if the video was only translated with a lower-quality model
-    (e.g. 'small' on-demand) so the batch can upgrade it to 'medium'.
-    Uses the persistent connection passed in (no per-call open/close).
-    """
-    min_rank = MODEL_RANK.get(min_model, 3)
-    row = conn.execute(
-        'SELECT "segments", "modelName" FROM "SubtitleCache" WHERE "videoId" = ? LIMIT 1',
-        (video_id,),
-    ).fetchone()
-    if row is None or row[0] is None:
-        return False
-    cached_rank = MODEL_RANK.get(row[1] or "small", 0)
-    return cached_rank >= min_rank
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +281,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="List trailers without translating")
     parser.add_argument("--cutoff", type=int, default=10, help="Stop after this hour (24h, default: 10)")
     parser.add_argument("--db", type=str, default=None, help="SQLite database path")
+    parser.add_argument("--api", type=str, default=None,
+                        help="Backend to read the season list from (default: this host's "
+                             "backend, http://127.0.0.1:$PORT, PORT defaulting to 3000)")
     parser.add_argument("--download-delay", type=float, default=DOWNLOAD_DELAY_DEFAULT, metavar="SECONDS",
                         help="Seconds between trailers to stay polite to YouTube / avoid "
                              "bot-detection (default: %(default)s). Downloads are sequential.")
@@ -380,6 +295,9 @@ def main():
                              "single current-displayed season only, so a run never hits "
                              "YouTube with more than one season's worth of downloads.")
     args = parser.parse_args()
+    # Spawned by the backend, which hands its own environment down, so PORT here
+    # is the port that backend listens on.
+    api = args.api or f"http://127.0.0.1:{os.environ.get('PORT', '3000')}"
 
     # Determine seasons to process. Default = just the current-displayed season
     # (the one the app shows); --all-seasons restores the old 3-season sweep.
@@ -434,14 +352,13 @@ def main():
     # Single persistent DB connection and lazily-loaded model reused across all seasons
     conn = sqlite3.connect(db_path)
     model = None
-    bot_blocked = False
     try:
         for season, year in seasons_to_process:
             print(f"[batch] -- {season} {year} {'-' * 50}")
 
             # Fetch anime list
-            print(f"[batch] Fetching anime list from AniList...")
-            anime = fetch_season_anime(season, year)
+            print(f"[batch] Fetching the season list from {api}...")
+            anime = fetch_season(api, season, year)
             print(f"[batch] Found {len(anime)} total anime for {season} {year}")
 
             # Filter eligible
@@ -536,7 +453,6 @@ def main():
                     if _is_bot_block(str(e)):
                         print(f"\n[batch] ABORT: YouTube bot-challenge ('not a bot') - "
                               f"stopping to avoid deepening the block. Re-run after a cool-down.")
-                        bot_blocked = True
                         RUN_STATS["aborted"] = True
                         break
                     print(f"  ERROR: {e}")
@@ -552,7 +468,7 @@ def main():
                   + (f", {remaining} remaining" if remaining > 0 else ""))
             print()
 
-            if cutoff_hit or bot_blocked:
+            if cutoff_hit or RUN_STATS["aborted"]:
                 break  # Don't start further seasons after cutoff / bot-block
 
     finally:

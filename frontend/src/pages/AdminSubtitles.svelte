@@ -3,6 +3,7 @@
   import { authToken } from '../stores/auth';
   import { apiJson, apiFetch, QUICK, ApiError } from '../lib/remote';
   import AdminShell from '../components/AdminShell.svelte';
+  import { ago as agoText } from '../lib/time';
 
   /**
    * What the trailer subtitle pipeline has actually done.
@@ -73,6 +74,7 @@
     },
   };
 
+  /** Actionable first - the order the backend sorts by, mirrored for sorting here. */
   const STATE_ORDER: State[] = [
     'never',
     'checkedNoSubs',
@@ -82,15 +84,7 @@
     'ourSubsOff',
   ];
 
-  /** Actionable first - the order the backend sorts by, mirrored for sorting here. */
-  const STATE_RANK: Record<State, number> = {
-    never: 0,
-    checkedNoSubs: 1,
-    translated: 2,
-    youtubeCc: 3,
-    burnedIn: 4,
-    ourSubsOff: 5,
-  };
+  const STATE_RANK = Object.fromEntries(STATE_ORDER.map((s, i) => [s, i])) as Record<State, number>;
 
   type Row = {
     mediaId: number;
@@ -272,6 +266,16 @@
     return asc ? '&#9652;' : '&#9662;';
   }
 
+  /** The sortable headers, in table order. */
+  const COLUMNS: { key: Exclude<SortKey, 'default'>; label: string }[] = [
+    { key: 'season', label: 'Season' },
+    { key: 'title', label: 'Title' },
+    { key: 'state', label: 'State' },
+    { key: 'model', label: 'Model' },
+    { key: 'cc', label: 'YouTube CC' },
+    { key: 'translated', label: 'Translated' },
+  ];
+
   const SEASON_INDEX: Record<string, number> = { WINTER: 0, SPRING: 1, SUMMER: 2, FALL: 3 };
 
   function ms(iso: string | null): number {
@@ -431,13 +435,9 @@
 
   function ago(iso: string | null): string {
     if (!iso) return '';
-    const delta = Date.now() - new Date(iso).getTime();
-    if (Number.isNaN(delta)) return '';
-    const days = Math.floor(delta / 86_400_000);
-    if (days < 1) return 'today';
-    if (days === 1) return '1 day ago';
-    if (days < 60) return `${days} days ago`;
-    return `${Math.floor(days / 30)} months ago`;
+    const at = new Date(iso).getTime();
+    if (Number.isNaN(at)) return '';
+    return agoText(at, 'days');
   }
 
   function hour12(h: number): string {
@@ -461,10 +461,13 @@
   let batchDryRun = false;
   let batchNotice = '';
   let batchError = '';
-  let livePoll: ReturnType<typeof setInterval> | null = null;
+  let livePoll: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by every stop, so a poll still loading when it was stopped does not re-arm. */
+  let liveGen = 0;
 
   function stopLivePoll() {
-    if (livePoll) clearInterval(livePoll);
+    liveGen++;
+    if (livePoll) clearTimeout(livePoll);
     livePoll = null;
   }
   onDestroy(stopLivePoll);
@@ -474,17 +477,25 @@
    * (running, season, and the log tail), so this re-reads the same payload the
    * page is built from rather than introducing a second source that could
    * disagree with it.
+   *
+   * The next read is queued only once the last one has settled: the backend is
+   * slowest exactly while a batch runs on its CPU, and a fixed interval stacked
+   * reads that could land out of order.
    */
   function followBatch() {
     stopLivePoll();
+    const gen = liveGen;
     const startedAt = Date.now();
-    livePoll = setInterval(async () => {
+    const poll = async () => {
       // A batch is minutes, not hours; stop following rather than polling for
       // ever if something wedges. The next manual reload still shows the truth.
       if (Date.now() - startedAt > 90 * 60_000) return stopLivePoll();
       await load();
-      if (!report?.schedule?.live?.running) stopLivePoll();
-    }, 5_000);
+      if (gen !== liveGen) return;
+      if (!report?.schedule?.live?.running) return stopLivePoll();
+      livePoll = setTimeout(poll, 5_000);
+    };
+    livePoll = setTimeout(poll, 5_000);
   }
 
   async function runBatchNow() {
@@ -966,36 +977,13 @@
                      on hover, which is the same "looks like plain text until you
                      touch it" problem as btn-ghost. A sortable header has to
                      advertise that it is clickable. -->
-                <th aria-sort={ariaSort('season', sortKey, sortAsc)}>
-                  <button class="link font-semibold" on:click={() => toggleSort('season')}>
-                    Season {@html arrow('season', sortKey, sortAsc)}
-                  </button>
-                </th>
-                <th aria-sort={ariaSort('title', sortKey, sortAsc)}>
-                  <button class="link font-semibold" on:click={() => toggleSort('title')}>
-                    Title {@html arrow('title', sortKey, sortAsc)}
-                  </button>
-                </th>
-                <th aria-sort={ariaSort('state', sortKey, sortAsc)}>
-                  <button class="link font-semibold" on:click={() => toggleSort('state')}>
-                    State {@html arrow('state', sortKey, sortAsc)}
-                  </button>
-                </th>
-                <th aria-sort={ariaSort('model', sortKey, sortAsc)}>
-                  <button class="link font-semibold" on:click={() => toggleSort('model')}>
-                    Model {@html arrow('model', sortKey, sortAsc)}
-                  </button>
-                </th>
-                <th aria-sort={ariaSort('cc', sortKey, sortAsc)}>
-                  <button class="link font-semibold" on:click={() => toggleSort('cc')}>
-                    YouTube CC {@html arrow('cc', sortKey, sortAsc)}
-                  </button>
-                </th>
-                <th aria-sort={ariaSort('translated', sortKey, sortAsc)}>
-                  <button class="link font-semibold" on:click={() => toggleSort('translated')}>
-                    Translated {@html arrow('translated', sortKey, sortAsc)}
-                  </button>
-                </th>
+                {#each COLUMNS as c (c.key)}
+                  <th aria-sort={ariaSort(c.key, sortKey, sortAsc)}>
+                    <button class="link font-semibold" on:click={() => toggleSort(c.key)}>
+                      {c.label} {@html arrow(c.key, sortKey, sortAsc)}
+                    </button>
+                  </th>
+                {/each}
                 <th class="text-right">Actions</th>
               </tr>
             </thead>
@@ -1039,9 +1027,7 @@
                       >
                         {r.modelName}
                       </span>
-                      {#if r.segmentCount !== null}
-                        <span class="text-xs opacity-60 ml-1">{r.segmentCount} lines</span>
-                      {/if}
+                      <span class="text-xs opacity-60 ml-1">{r.segmentCount} lines</span>
                     {:else}
                       <span class="opacity-40">-</span>
                     {/if}

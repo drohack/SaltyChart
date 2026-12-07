@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
-
   // --- Props ---
   import type { Season } from '../stores/season';
   export let season: Season;
@@ -34,24 +32,7 @@
   // Provide a selectable range of years (current +/-10 years)
   const years: number[] = Array.from({ length: 21 }, (_, i) => currentYear - 10 + i);
 
-  const dispatch = createEventDispatcher();
-
-  function selectSeason(s: Season) {
-    if (season !== s) {
-      season = s;
-      dispatch('change');
-    }
-  }
-
-  function updateYear(event: Event) {
-    const newVal = Number((event.target as HTMLSelectElement).value);
-    if (!Number.isNaN(newVal) && year !== newVal) {
-      year = newVal;
-      dispatch('change');
-    }
-  }
-
-  // No extra toggle functions; bind:checked updates props automatically.
+  // Every caller binds season, year and the toggles; there is no `change` event.
 
   // Catch-up dropdown state
   $: catchUpSelectValue = catchUpMode && catchUpUser ? catchUpUser : '';
@@ -68,7 +49,6 @@
     } else {
       catchUpMode = false;
     }
-    dispatch('change');
   }
 </script>
 
@@ -83,7 +63,7 @@
         <button
           type="button"
           class={`btn btn-sm ${season === value ? 'btn-primary' : 'btn-ghost'}`}
-          on:click={() => selectSeason(value)}
+          on:click={() => (season = value)}
         >
           {label}
         </button>
@@ -94,7 +74,6 @@
     <select
       class="select select-bordered w-24 sm:w-28 pl-2 pr-8 sm:px-4"
       bind:value={year}
-      on:change={updateYear}
     >
       {#each years as y}
         <option value={y}>{y}</option>
@@ -125,7 +104,6 @@
           class="checkbox checkbox-sm"
           bind:checked={hideAdult}
           disabled={catchUpMode}
-          on:change={() => dispatch('change')}
         />
         Hide 18+
       </label>
@@ -137,7 +115,6 @@
           class="checkbox checkbox-sm"
           bind:checked={hideSequels}
           disabled={catchUpMode}
-          on:change={() => dispatch('change')}
         />
         Hide sequels
       </label>
@@ -150,7 +127,6 @@
           class="checkbox checkbox-sm"
           bind:checked={hideInList}
           disabled={catchUpMode}
-          on:change={() => dispatch('change')}
         />
         Hide in My List
       </label>

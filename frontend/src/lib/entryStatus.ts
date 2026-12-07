@@ -111,3 +111,42 @@ export function chipMatches(chip: Chip, row: { status: { level: Level }; wanted?
   if (chip === 'attention') return needsAttention(row);
   return row.status.level === chip;
 }
+
+/** How many rows each chip would show, in one pass. */
+export function countChips(rows: { status: { level: Level }; wanted?: boolean | null }[]): Record<Chip, number> {
+  const counts: Record<Chip, number> = { attention: 0, broken: 0, check: 0, waiting: 0, ok: 0, all: rows.length };
+  for (const r of rows) {
+    counts[r.status.level]++;
+    if (needsAttention(r)) counts.attention++;
+  }
+  return counts;
+}
+
+/** Problems fixed by correcting the match - those rows link to /admin/matching. */
+export const MATCH_CODES: ReadonlySet<string> = new Set([
+  'noId', 'guess', 'ambiguous', 'titleOnly', 'unconfirmedAuto', 'viewerPick',
+  'sonarrRejected', 'noTvdbId', 'unverifiedListed', 'unverifiedMatch', 'duplicateTvdbId',
+]);
+
+/** Does this status, or anything it also reports, go away once the match is right? */
+export function fixesByMatch(status: EntryStatus): boolean {
+  return status.level !== 'ok'
+    && (MATCH_CODES.has(status.code) || (status.also ?? []).some((a) => MATCH_CODES.has(a.code)));
+}
+
+/** /admin/matching opened on the entry's season, or on its default when the season is unknown. */
+export function matchingHref(season: string | null | undefined, year: number | null | undefined): string {
+  return season && year ? `/admin/matching?season=${season}&year=${year}` : '/admin/matching';
+}
+
+/**
+ * AniList's partial date, read as the earliest day it could mean - the rule
+ * the backend's `anilistDateToMs` (lib/episodeMatch.ts) applies, so a
+ * countdown here and an unaired verdict there agree.
+ */
+export function anilistDateToMs(
+  d: { year?: number | null; month?: number | null; day?: number | null } | null | undefined
+): number | null {
+  if (!d?.year) return null;
+  return Date.UTC(d.year, (d.month ?? 1) - 1, d.day ?? 1);
+}

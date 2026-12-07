@@ -9,6 +9,8 @@ import { options } from '../stores/options';
 import LoadingSpinner from '../components/LoadingSpinner.svelte';
 import { apiFetch, apiJson, QUICK, SEASON } from '../lib/remote';
 import { titleIn } from '../lib/titles';
+import { navigate } from '../lib/navigate';
+import { exportJpeg } from '../lib/shareImage';
 // Reactive trigger for title-language changes
   // combobox component
   import Select from 'svelte-select';
@@ -68,6 +70,8 @@ const rankOptions = [
   let userSearchFailed = false;
 
   async function fetchSuggestions() {
+    // A direct call (mount, Retry) replaces a debounced one still waiting.
+    clearTimeout(suggestTimer);
     const q = otherInput.trim();
     const url = q ? `/api/users?q=${encodeURIComponent(q)}` : `/api/users`;
     try {
@@ -126,9 +130,17 @@ const rankOptions = [
 // Reactive: fetch lists whenever any of the input parameters change, but
 // avoid redundant duplicate calls that happen during component mount when
 // `bind:value` re-assigns the same default values back to rankTypeA/B.
+//
+// Two loads, each keyed on what it depends on: the season payload and your
+// own list on the season, user B's list on user B, the season and B's
+// pre/post. Your own pre/post is applied here (`listA`), so flipping it
+// fetches nothing. A load whose last attempt failed also re-runs on any
+// change, so changing the selection still retries a failure.
 // ------------------------------------------------------------------
 
 let lastFetchKey: string | null = null;
+let seasonKey: string | null = null;
+let otherKey: string | null = null;
 
 $: if (userA) {
   // track dependencies so Svelte re-runs when they change
@@ -139,10 +151,20 @@ $: if (userA) {
 
   // getSelectedUsername() returns '' for null/unset, so the cache key
   // stays unique across the "solo" and "compare" states.
-  const key = `${userA}|${getSelectedUsername(selectedOther)}|${rankTypeA}|${rankTypeB}|${season}|${year}`;
+  const userB = getSelectedUsername(selectedOther);
+  const key = `${userA}|${userB}|${rankTypeA}|${rankTypeB}|${season}|${year}`;
   if (key !== lastFetchKey) {
     lastFetchKey = key;
-    fetchLists();
+    const sKey = `${userA}|${season}|${year}`;
+    if (sKey !== seasonKey || seasonError) {
+      seasonKey = sKey;
+      loadSeason();
+    }
+    const oKey = `${userB}|${rankTypeB}|${season}|${year}`;
+    if (oKey !== otherKey || otherError) {
+      otherKey = oKey;
+      loadOther(userB);
+    }
   }
 }
 
@@ -165,6 +187,8 @@ $: if (userA) {
     watchedRank?: number | null;
   };
 
+  /** Your list for the season as `/api/list` returns it; `listA` orders it. */
+  let rawA: any[] | null = null;
   let listA: WatchRow[] | null = null;
   let listB: WatchRow[] | null = null;
 
@@ -175,8 +199,13 @@ let rankTypeB: 'pre' | 'post' = 'pre';
   // Full anime payload for current season (needed for titles & covers)
   let animeData: Array<any> = [];
 
-  let loading = false;
-  let error: string | null = null;
+  let seasonLoading = false;
+  let otherLoading = false;
+  let seasonError: string | null = null;
+  let otherError: string | null = null;
+  $: loading = seasonLoading || otherLoading;
+  // The season's failure first: without it there is nothing to compare.
+  $: error = seasonError ?? otherError;
 
   /* --------------------------------------------------------------------------
    * Share-as-image functionality (clone & export as JPEG)
@@ -188,7 +217,15 @@ let rankTypeB: 'pre' | 'post' = 'pre';
   async function shareCompare() {
     if (!captureEl) return;
 
-    let clone = captureEl.cloneNode(true) as HTMLElement;
+    /* ------------------------------------------------------------------
+     * The chosen labels are read from the live <select>s and drawn as
+     * plain spans in the clone - copying values onto cloned selects did
+     * not survive DaisyUI's styling. Stored in <select> order.
+     * ----------------------------------------------------------------*/
+    const liveSelectEls = Array.from(captureEl.querySelectorAll('select')) as HTMLSelectElement[];
+    const liveLabels = liveSelectEls.map((sel) => sel.selectedOptions[0]?.textContent ?? sel.value);
+
+    const clone = captureEl.cloneNode(true) as HTMLElement;
 
     // Off-screen wrapper to keep the clone invisible
     const wrapper = document.createElement('div');
@@ -202,40 +239,7 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     wrapper.appendChild(clone);
     document.body.appendChild(wrapper);
 
-    /* Tighten layout on the clone only; the explicit width assignment below
-       (clone.style.width = 'max-content') overrides any tailwind width classes. */
-
-    // Reduce gaps between cells
-    clone.querySelectorAll('[style*="gap:"]').forEach((el) => {
-      (el as HTMLElement).style.gap = '4px';
-    });
-
-    // Prevent title wrapping for minimal width
-    clone.querySelectorAll('[title]').forEach((el) => {
-      (el as HTMLElement).style.whiteSpace = 'nowrap';
-    });
-
-    // Let content dictate width
-    clone.style.width = 'max-content';
-
-    // Hide share button inside the clone so it doesn't appear in the output
-    const shareBtn = clone.querySelector('[data-share-btn]') as HTMLElement | null;
-    if (shareBtn) shareBtn.style.display = 'none';
-
-    /* ------------------------------------------------------------------
-     * Capture selected labels BEFORE cloning so we don't rely on copying
-     * values afterwards (which was still failing due to DaisyUI styling).
-     * We store an array of strings in the same order as the <select>s.
-     * ----------------------------------------------------------------*/
-    const liveSelectEls = Array.from(captureEl.querySelectorAll('select')) as HTMLSelectElement[];
-    const liveLabels = liveSelectEls.map((sel) => sel.selectedOptions[0]?.textContent ?? sel.value);
-
-    // Now clone after we have the labels
-    const freshClone = captureEl.cloneNode(true) as HTMLElement;
-    wrapper.replaceChild(freshClone, clone);
-    clone = freshClone; // update reference for later steps
-
-    // Replace selects in the new clone with spans containing remembered labels
+    // Replace selects in the clone with spans containing the remembered labels
     clone.querySelectorAll('select').forEach((sel, idx) => {
       const span = document.createElement('span');
       span.textContent = liveLabels[idx] ?? '';
@@ -261,9 +265,7 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     clone.style.paddingRight = '12px';
 
     // Hide remote images to avoid CORS-tainted canvas
-    const posters: HTMLImageElement[] = Array.from(clone.querySelectorAll('img'));
-    const posterDisplay = posters.map((p) => p.style.display);
-    posters.forEach((p) => (p.style.display = 'none'));
+    clone.querySelectorAll('img').forEach((p) => (p.style.display = 'none'));
 
     // Global border fix - remove default white borders some components gain
     // when CSS variables aren't resolved in the cloned DOM (mirrors My List).
@@ -271,168 +273,152 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     borderFix.textContent = '*{border-color:transparent !important;}';
     clone.prepend(borderFix);
 
-    // Remove external stylesheets that cause CORS issues (e.g. Google Fonts)
-    clone.querySelectorAll('link[rel="stylesheet"]').forEach((lnk) => {
-      const href = (lnk as HTMLLinkElement).href;
-      if (href.startsWith('https://fonts.googleapis.com')) lnk.remove();
-    });
-
     await tick();
 
-    // Dimensions will be recalculated after final tweaks later.
-
-    // Declared before the try so the finally can always re-enable the sheets,
-    // even if an early await (the dynamic import) throws - otherwise the finally
-    // throws a ReferenceError and the off-screen clone leaks into the DOM.
-    const disabledSheets: CSSStyleSheet[] = [];
-
     try {
-      // Lazy-load dom-to-image-more so it only ships in a chunk when the user
-      // clicks share. Bundled locally (previously loaded from a CDN).
-      const mod = await import('dom-to-image-more');
-      const toJpeg = (mod.toJpeg ?? mod.default?.toJpeg) as (
-        node: HTMLElement,
-        opts: any
-      ) => Promise<string>;
+      await exportJpeg(wrapper, {
+        title: 'Compare',
+        alt: 'Compare',
+        skipFontSheets: true,
+        prepare: () => {
+          // Determine a reasonable background colour - prefer the first cell's
+          // background; fallback to the document body.
+          let bg = getComputedStyle(document.body).backgroundColor || '#ffffff';
+          const firstCell = clone.querySelector('div,header') as HTMLElement | null;
+          if (firstCell) {
+            const tmp = getComputedStyle(firstCell).backgroundColor;
+            if (tmp && tmp !== 'rgba(0, 0, 0, 0)' && tmp !== 'transparent') {
+              bg = tmp;
+            }
+          }
 
-      // Temporarily disable cross-origin Google Fonts stylesheets to avoid
-      // SecurityError when dom-to-image enumerates cssRules.
-      Array.from(document.styleSheets).forEach((ss) => {
-        const href = (ss as CSSStyleSheet).href;
-        if (href && href.startsWith('https://fonts.googleapis.com')) {
-          disabledSheets.push(ss as CSSStyleSheet);
-          (ss as any).disabled = true;
-        }
+          // Measure final dimensions after all tweaks
+          let { width, height } = wrapper.getBoundingClientRect();
+          // Add generous right-side buffer so nothing appears flush/cut.
+          width += 40; // 40-px padding on right
+          height += 4;
+
+          wrapper.style.width = `${width}px`;
+          wrapper.style.height = `${height}px`;
+          return { bg, width, height };
+        },
       });
-
-      // Determine a reasonable background colour - prefer the first cell's
-      // background; fallback to the document body.
-      let bgOverride = getComputedStyle(document.body).backgroundColor || '#ffffff';
-      const firstCell = clone.querySelector('div,header') as HTMLElement | null;
-      if (firstCell) {
-        const tmp = getComputedStyle(firstCell).backgroundColor;
-        if (tmp && tmp !== 'rgba(0, 0, 0, 0)' && tmp !== 'transparent') {
-          bgOverride = tmp;
-        }
-      }
-
-      // Measure final dimensions after all tweaks
-      // Re-measure final size and add small buffer so right/bottom aren't cut
-      let { width: captureWidth, height: captureHeight } = wrapper.getBoundingClientRect();
-      // Add generous right-side buffer so nothing appears flush/cut.
-      captureWidth += 40; // 40-px padding on right
-      captureHeight += 4;
-
-      wrapper.style.width = `${captureWidth}px`;
-      wrapper.style.height = `${captureHeight}px`;
-
-      const dataUrl = await toJpeg(wrapper, {
-        bgcolor: bgOverride,
-        quality: 0.95,
-        cacheBust: true,
-        pixelRatio: 2,
-        width: captureWidth,
-        height: captureHeight
-      });
-
-      const w = window.open();
-      if (w) {
-        w.document.open();
-        w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>Compare</title><style>html,body{margin:0;padding:0;display:flex;justify-content:center;align-items:center;height:100vh;background:#fff} img{max-width:100vw;max-height:100vh;width:auto;height:auto}</style></head><body><img src="${dataUrl}" alt="Compare" /></body></html>`);
-        w.document.close();
-      }
     } catch (e) {
       console.error('Failed to export compare view', e);
     } finally {
-      // Ensure sheets re-enabled even on error
-      disabledSheets.forEach((ss) => ((ss as any).disabled = false));
-      posters.forEach((p, i) => (p.style.display = posterDisplay[i]));
       borderFix.remove();
       wrapper.remove();
     }
   }
 
-  // Fetch helper -------------------------------------------------------------
+  // Fetch helpers -----------------------------------------------------------
 
   // Every read is bounded, and lands only if it is still for the selection on
-  // screen: season, user B and pre/post all change often, and these were bare
-  // fetches with no request id, so an older answer could overwrite a newer one.
-  let _listsReqId = 0;
+  // screen: season, user B and pre/post all change often, so each load carries
+  // a request id and an older answer never overwrites a newer one.
+  let _seasonReqId = 0;
+  let _otherReqId = 0;
 
-  async function fetchLists() {
-    if (!userA) return;
-    const reqId = ++_listsReqId;
+  function describeError(e: any): string {
+    return e?.unreachable || e?.kind === 'timeout' || e?.kind === 'network'
+      ? "Couldn't reach the server"
+      : e.message ?? 'Failed to fetch';
+  }
 
-    loading = true;
-    error = null;
+  /** The season payload (titles and covers) and your own list for it. */
+  async function loadSeason() {
+    const reqId = ++_seasonReqId;
+    seasonLoading = true;
+    seasonError = null;
     try {
-      const usernameA = getSelectedUsername(userA);
-      const usernameB = selectedOther ? getSelectedUsername(selectedOther) : null;
-
       // User A is always the authenticated current user, so fetch their own
       // list via the authenticated endpoint - it isn't gated by hideFromCompare
-      // (the public endpoint now 404s opted-out users, which would otherwise
-      // break the user's own Compare page). User B (someone else) still uses
+      // (the public endpoint 404s opted-out users, which would otherwise
+      // break the user's own Compare page). User B (someone else) uses
       // public-list, which correctly 404s a user who opted out.
-      const quick = (label: string) => ({ timeoutMs: QUICK, label });
-      const animePromise = apiFetch(`/api/anime?season=${season}&year=${year}`, {}, {
-        timeoutMs: SEASON, retries: 1, label: 'compare season'
-      });
-      const aPromise = $authToken
-        ? apiFetch(`/api/list?season=${season}&year=${year}`, { headers: { Authorization: `Bearer ${$authToken}` } }, quick('compare your list'))
-        : apiFetch(`/api/public-list?username=${encodeURIComponent(usernameA)}&season=${season}&year=${year}&type=${rankTypeA}`, {}, quick('compare your list'));
-      const bPromise = usernameB
-        ? apiFetch(`/api/public-list?username=${encodeURIComponent(usernameB)}&season=${season}&year=${year}&type=${rankTypeB}`, {}, quick('compare other list'))
-        : Promise.resolve(null);
-
-      const [aResp, bResp, animeResp] = await Promise.all([aPromise, bPromise, animePromise]);
-      if (reqId !== _listsReqId) return;
+      const [aResp, animeResp] = await Promise.all([
+        apiFetch(`/api/list?season=${season}&year=${year}`, { headers: { Authorization: `Bearer ${$authToken}` } }, {
+          timeoutMs: QUICK, label: 'compare your list'
+        }),
+        apiFetch(`/api/anime?season=${season}&year=${year}`, {}, {
+          timeoutMs: SEASON, retries: 1, label: 'compare season'
+        }),
+      ]);
+      if (reqId !== _seasonReqId) return;
 
       if (!aResp.ok) throw new Error(`Failed to fetch your list (${aResp.status})`);
       // A 4xx body is `{ error, code }`, and it used to become `animeData`.
       if (!animeResp.ok) throw new Error(`Failed to fetch the season (${animeResp.status})`);
 
+      const rowsA = (await aResp.json()) ?? [];
+      const shows = (await animeResp.json()) ?? [];
+      if (reqId !== _seasonReqId) return;
+      rawA = rowsA;
+      animeData = shows;
+    } catch (e: any) {
+      if (reqId !== _seasonReqId) return;
+      console.error(e);
+      seasonError = describeError(e);
+    } finally {
+      if (reqId === _seasonReqId) seasonLoading = false;
+    }
+  }
+
+  /** User B's list. With no user B their side is emptied. */
+  async function loadOther(usernameB: string) {
+    const reqId = ++_otherReqId;
+    otherError = null;
+    if (!usernameB) {
+      listB = null;
+      otherLoading = false;
+      return;
+    }
+    otherLoading = true;
+    try {
+      const bResp = await apiFetch(
+        `/api/public-list?username=${encodeURIComponent(usernameB)}&season=${season}&year=${year}&type=${rankTypeB}`,
+        {},
+        { timeoutMs: QUICK, label: 'compare other list' }
+      );
+      if (reqId !== _otherReqId) return;
+
       // A saved comparison target who has since enabled hideFromCompare now
       // 404s - clear the stale selection and drop the comparison rather than
       // wedging the page on an error every load.
-      if (bResp && bResp.status === 404) {
+      if (bResp.status === 404) {
         try { localStorage.removeItem('compare-other'); } catch {}
         selectedOther = null;
         otherInput = '';
         listB = [];
-      } else if (bResp && !bResp.ok) {
-        throw new Error(`Failed to fetch other list (${bResp.status})`);
+        return;
       }
+      if (!bResp.ok) throw new Error(`Failed to fetch other list (${bResp.status})`);
 
-      let rowsA = (await aResp.json()) ?? [];
-      // When A came from the authenticated /api/list it's raw (order asc);
-      // apply the same pre/post ordering the public endpoint applies server-side.
-      if ($authToken && Array.isArray(rowsA)) {
-        if (rankTypeA === 'post') {
-          rowsA = rowsA
-            .filter((r: any) => r.watched)
-            .sort((a: any, b: any) =>
-              (a.watchedRank ?? Number.MAX_SAFE_INTEGER) - (b.watchedRank ?? Number.MAX_SAFE_INTEGER)
-              || (new Date(a.watchedAt ?? 0).getTime() - new Date(b.watchedAt ?? 0).getTime()));
-        } else {
-          rowsA = [...rowsA].sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0));
-        }
-      }
-      const rowsB = bResp && bResp.ok ? ((await bResp.json()) ?? []) : (listB ?? []);
-      const shows = (await animeResp.json()) ?? [];
-      if (reqId !== _listsReqId) return;
-      listA = rowsA;
+      const rowsB = (await bResp.json()) ?? [];
+      if (reqId !== _otherReqId) return;
       listB = rowsB;
-      animeData = shows;
     } catch (e: any) {
-      if (reqId !== _listsReqId) return;
+      if (reqId !== _otherReqId) return;
       console.error(e);
-      error = e?.unreachable || e?.kind === 'timeout' || e?.kind === 'network'
-        ? "Couldn't reach the server"
-        : e.message ?? 'Failed to fetch';
+      otherError = describeError(e);
     } finally {
-      if (reqId === _listsReqId) loading = false;
+      if (reqId === _otherReqId) otherLoading = false;
     }
+  }
+
+  // `/api/list` is raw (order asc); apply the same pre/post ordering the
+  // public endpoint applies server-side.
+  $: listA = Array.isArray(rawA) ? orderOwnList(rawA, rankTypeA) : rawA;
+
+  function orderOwnList(rows: any[], type: 'pre' | 'post'): WatchRow[] {
+    if (type === 'post') {
+      return rows
+        .filter((r: any) => r.watched)
+        .sort((a: any, b: any) =>
+          (a.watchedRank ?? Number.MAX_SAFE_INTEGER) - (b.watchedRank ?? Number.MAX_SAFE_INTEGER)
+          || (new Date(a.watchedAt ?? 0).getTime() - new Date(b.watchedAt ?? 0).getTime()));
+    }
+    return [...rows].sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0));
   }
 
   // kick initial userA on mount / auth change
@@ -455,13 +441,12 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     selectedOther = null;
     otherInput = '';
     suggestions = [];
-    listA = null;
+    rawA = null;
     listB = null;
 
     // If currently on /compare, redirect to home page.
     if (typeof window !== 'undefined' && window.location.pathname === '/compare') {
-      history.replaceState({}, '', '/');
-      dispatchEvent(new PopStateEvent('popstate'));
+      navigate('/', { replace: true });
     }
   }
 
@@ -475,22 +460,16 @@ let rankTypeB: 'pre' | 'post' = 'pre';
       selectedOther = { value: prev, label: prev }; // wrap as object
       otherInput = '';
 
-      try {
-        await fetchSuggestions(); // fetch all users
-        if (!suggestions.some((s) => s.value === prev)) {
-          suggestions = [{ value: prev, label: prev }, ...suggestions];
-        }
-      } catch {
-        /* ignore */
+      await fetchSuggestions(); // fetch all users
+      if (!suggestions.some((s) => s.value === prev)) {
+        suggestions = [{ value: prev, label: prev }, ...suggestions];
       }
-      // No explicit fetchLists() here: setting selectedOther changes the
-      // reactive fetch key above, which fetches - calling it too fired the
-      // same three requests twice on every restore.
+      // No explicit load here: setting selectedOther changes the reactive
+      // fetch key above, which fetches - calling it too fired the same
+      // requests twice on every restore.
     }
   });
 
-  // preload all users for the dropdown combobox
-  queueSuggest();
   
   // ----------------------------------------------------------------------------
   // Persist comparison target to localStorage
@@ -559,11 +538,14 @@ let rankTypeB: 'pre' | 'post' = 'pre';
     if (!listA) return [];
 
     const byId = new Map<number, RankedItem>();
+    // First entry per id wins, as a `find` would.
+    const animeById = new Map<number, any>();
+    for (const a of animeData) if (!animeById.has(a.id)) animeById.set(a.id, a);
 
     function upsertRow(mediaId: number): RankedItem {
       let row = byId.get(mediaId);
       if (!row) {
-      const animeEntry = animeData.find((a) => a.id === mediaId);
+        const animeEntry = animeById.get(mediaId);
         // Derive display fields safely
         const displayTitle = getDisplayTitle(animeEntry) || 'Unknown';
         const displayCover = (animeEntry?.coverImage?.medium || animeEntry?.coverImage?.large) || '';
@@ -705,7 +687,6 @@ let rankTypeB: 'pre' | 'post' = 'pre';
           placeholder="username"
           searchable={true}
           inputAttributes={{ 'data-bwignore': true }}
-          on:change={() => {/* fetch triggered reactively */}}
         >
           <svelte:fragment slot="empty">
             <div class="empty" data-no-users-found>No users found</div>

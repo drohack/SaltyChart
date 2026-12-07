@@ -13,6 +13,8 @@
    * broken page rather than a policy.
    */
   import { onMount, tick } from 'svelte';
+  import { postJson } from '../lib/remote';
+  import { navigate } from '../lib/navigate';
 
   type Step = 'username' | 'confirm' | 'code' | 'blocked' | 'success';
   let step: Step = 'username';
@@ -38,17 +40,14 @@
     }
     loading = true;
     try {
-      const res = await fetch('/api/auth/reset-request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        error = data.error || 'Reset failed';
+      const { ok, data } = await postJson('/api/auth/reset-request', { username }, { label: 'reset-request' });
+      if (!ok) {
+        error = data?.error || 'Reset failed';
         return;
       }
 
+      // `data.`, not `data?.`: a 200 that is not JSON must throw into the
+      // catch, not fall through every check to the open reset form.
       if (data.noAddress) {
         blockedMessage = data.message;
         step = 'blocked';
@@ -81,22 +80,17 @@
     }
     loading = true;
     try {
-      const res = await fetch('/api/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, newPassword })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        error = data.error || 'Reset failed';
-        if (data.code === 'USER_NOT_FOUND') {
+      const { ok, data } = await postJson('/api/auth/reset-password', { username, newPassword }, { label: 'reset-password' });
+      if (!ok) {
+        error = data?.error || 'Reset failed';
+        if (data?.code === 'USER_NOT_FOUND') {
           step = 'username';
           username = '';
         }
         // The account gained protection between the two requests. Rather than
         // showing a refusal the user can do nothing about, send them back to
         // the start, where /reset-request will route them correctly.
-        if (data.code === 'CODE_REQUIRED' || data.code === 'ADMIN_RESET_BLOCKED') {
+        if (data?.code === 'CODE_REQUIRED' || data?.code === 'ADMIN_RESET_BLOCKED') {
           step = 'username';
           newPassword = '';
         }
@@ -122,17 +116,12 @@
     }
     loading = true;
     try {
-      const res = await fetch('/api/auth/reset-verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, code: code.trim(), newPassword })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        error = data.error || 'Reset failed';
+      const { ok, data } = await postJson('/api/auth/reset-verify', { username, code: code.trim(), newPassword }, { label: 'reset-verify' });
+      if (!ok) {
+        error = data?.error || 'Reset failed';
         // An expired or burnt-out code needs a new one, not another guess, so
         // clear the field rather than leaving a dead value in it.
-        if (data.code === 'CODE_EXPIRED' || data.code === 'TOO_MANY_ATTEMPTS') code = '';
+        if (data?.code === 'CODE_EXPIRED' || data?.code === 'TOO_MANY_ATTEMPTS') code = '';
         return;
       }
       step = 'success';
@@ -151,10 +140,7 @@
     hint = '';
   }
 
-  function goToLogin() {
-    window.history.pushState({}, '', '/login');
-    dispatchEvent(new PopStateEvent('popstate'));
-  }
+  const goToLogin = () => navigate('/login');
 </script>
 
 <div class="max-w-sm mx-auto my-20 p-6 shadow rounded bg-base-200 space-y-4" data-reset-step={step}>

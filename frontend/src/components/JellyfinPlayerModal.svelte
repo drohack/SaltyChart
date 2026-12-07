@@ -4,10 +4,10 @@
   import { authToken } from '../stores/auth';
   import {
     api,
-    defaultSubtitleIndex,
     isItemGone,
     castReady,
     loadVideoJs,
+    openingStream,
     playbackInfo,
     type SubStream,
   } from '../lib/jellyfinPrewarm';
@@ -56,12 +56,9 @@
   let subStreams: SubStream[] = [];
   let playSessionId = '';
   let activeSubIndex: number | null = null;
-  /** The video has enough data to play, so any remaining wait really is ours. */
-  let videoReady = false;
   let playbackStarted = false;
   /** Quality tier; 'auto' means the source's own resolution (the server picks the ceiling). */
-  export let quality = 'auto';
-  let sourceWidth: number | null = null;
+  let quality = 'auto';
   let sourceBitrate: number | null = null;
   let switching = '';
 
@@ -114,6 +111,58 @@
   }
 
   /**
+   * A control-bar menu of choices, one of them selected.
+   *
+   * `choices` is read each time video.js builds the items, so `selected` is
+   * current whenever the menu is rebuilt with `update()`. The button takes the
+   * place of the first built-in in `replace` that exists, otherwise it goes in
+   * front of fullscreen, which stays the last control.
+   */
+  function addChoiceMenu(
+    videojs: any,
+    spec: {
+      name: string;
+      text: string;
+      icon: string;
+      cls: string;
+      choices: () => Array<{ label: string; selected: boolean; pick: () => void }>;
+      replace?: string[];
+    }
+  ): any {
+    const MenuButton = videojs.getComponent('MenuButton');
+    const MenuItem = videojs.getComponent('MenuItem');
+
+    class ChoiceMenuButton extends MenuButton {
+      constructor(p: any, options: any) {
+        super(p, options);
+        this.controlText(spec.text);
+        this.setIcon?.(spec.icon);
+        this.addClass(spec.cls);
+      }
+      createItems() {
+        return spec.choices().map((c) => {
+          const item = new MenuItem(this.player_, {
+            label: c.label,
+            selectable: true,
+            multiSelectable: false,
+            selected: c.selected,
+          });
+          item.handleClick = () => c.pick();
+          return item;
+        });
+      }
+    }
+
+    videojs.registerComponent(spec.name, ChoiceMenuButton);
+    const bar = player.getChild('controlBar');
+    if (!bar) return null;
+    const native = spec.replace?.map((n) => bar.getChild(n)).find(Boolean);
+    const at = native ? bar.children().indexOf(native) : bar.children().indexOf(bar.getChild('fullscreenToggle'));
+    if (native) bar.removeChild(native);
+    return bar.addChild(spec.name, {}, at >= 0 ? at : undefined);
+  }
+
+  /**
    * One subtitle control, in the control bar where it belongs.
    *
    * video.js's own captions menu can only ever list text tracks the player
@@ -125,46 +174,26 @@
 
   function buildSubtitleMenu(videojs: any) {
     if (!player || !subStreams.length) return;
-    const MenuButton = videojs.getComponent('MenuButton');
-    const MenuItem = videojs.getComponent('MenuItem');
-
-    class SubtitleMenuButton extends MenuButton {
-      constructor(p: any, options: any) {
-        super(p, options);
-        this.controlText('Subtitles');
-        this.setIcon?.('subtitles');
-        this.addClass('vjs-subtitles-button');
-      }
-      createItems() {
-        const choices: Array<{ label: string; index: number | null }> = [
-          { label: 'Off', index: null },
-          ...subStreams.map((s) => ({ label: trackLabel(s), index: s.index })),
-        ];
-        const items = choices.map((c) => {
-          const item = new MenuItem(this.player_, {
-            label: c.label,
-            selectable: true,
-            multiSelectable: false,
-            selected: activeSubIndex === c.index,
-          });
-          item.handleClick = () => showSubtitle(c.index);
-          return item;
-        });
-        // No "Caption settings" item: video.js styles its own text tracks,
-        // and burned-in subtitles are pixels in the video. Offering it would be
-        // a control that silently does nothing.
-        return items;
-      }
-    }
-
-    videojs.registerComponent('SaltySubtitlesButton', SubtitleMenuButton);
-    const bar = player.getChild('controlBar');
-    if (!bar) return;
-    // Take the built-in button's place rather than sitting next to it.
-    const native = bar.getChild('subsCapsButton') ?? bar.getChild('subtitlesButton');
-    const at = native ? bar.children().indexOf(native) : bar.children().indexOf(bar.getChild('fullscreenToggle'));
-    if (native) bar.removeChild(native);
-    subtitleMenu = bar.addChild('SaltySubtitlesButton', {}, at >= 0 ? at : undefined);
+    // No "Caption settings" item: video.js styles its own text tracks, and
+    // burned-in subtitles are pixels in the video. Offering it would be a
+    // control that silently does nothing.
+    subtitleMenu = addChoiceMenu(videojs, {
+      name: 'SaltySubtitlesButton',
+      text: 'Subtitles',
+      icon: 'subtitles',
+      cls: 'vjs-subtitles-button',
+      choices: () =>
+        [
+          { label: 'Off', index: null as number | null },
+          ...subStreams.map((s) => ({ label: trackLabel(s), index: s.index as number | null })),
+        ].map((c) => ({
+          label: c.label,
+          selected: activeSubIndex === c.index,
+          pick: () => showSubtitle(c.index),
+        })),
+      // Take the built-in button's place rather than sitting next to it.
+      replace: ['subsCapsButton', 'subtitlesButton'],
+    });
   }
 
   /**
@@ -187,35 +216,18 @@
 
   function buildQualityMenu(videojs: any) {
     if (!player) return;
-    const MenuButton = videojs.getComponent('MenuButton');
-    const MenuItem = videojs.getComponent('MenuItem');
-
-    class QualityMenuButton extends MenuButton {
-      constructor(p: any, options: any) {
-        super(p, options);
-        this.controlText('Quality');
-        this.setIcon?.('cog');
-        this.addClass('vjs-quality-button');
-      }
-      createItems() {
-        return QUALITY_TIERS.map((tier) => {
-          const item = new MenuItem(this.player_, {
-            label: qualityLabel(tier),
-            selectable: true,
-            multiSelectable: false,
-            selected: quality === tier,
-          });
-          item.handleClick = () => changeQuality(tier);
-          return item;
-        });
-      }
-    }
-
-    videojs.registerComponent('SaltyQualityButton', QualityMenuButton);
-    const bar = player.getChild('controlBar');
-    if (!bar) return;
-    const at = bar.children().indexOf(bar.getChild('fullscreenToggle'));
-    qualityMenu = bar.addChild('SaltyQualityButton', {}, at >= 0 ? at : undefined);
+    qualityMenu = addChoiceMenu(videojs, {
+      name: 'SaltyQualityButton',
+      text: 'Quality',
+      icon: 'cog',
+      cls: 'vjs-quality-button',
+      choices: () =>
+        QUALITY_TIERS.map((tier) => ({
+          label: qualityLabel(tier),
+          selected: quality === tier,
+          pick: () => changeQuality(tier),
+        })),
+    });
   }
 
   // -- Speed control (the reason this component exists) ------------------
@@ -642,10 +654,8 @@
 
     // The session id and subtitle tracks - normally already
     // resolved, because the show pane asked for them when it opened.
-    // The first call tells us which tracks exist; the chosen one then has to
-    // be baked into the stream, so the request we actually play is the second.
-    const probe = await playbackInfo(itemId, mediaSourceId, { quality });
-    if (!probe) {
+    const opening = await openingStream(itemId, mediaSourceId, quality);
+    if (!opening) {
       // Say so on screen. This used to be a console line and a player that
       // stayed black forever, which looked exactly like a slow first segment.
       failure = isItemGone(itemId) ? 'gone' : 'error';
@@ -655,18 +665,10 @@
       if (failure === 'gone') dispatch('itemGone');
       return;
     }
+    const { probe, info } = opening;
     subStreams = probe.subtitles;
-    sourceWidth = probe.sourceWidth;
     sourceBitrate = probe.sourceBitrate;
-    activeSubIndex = defaultSubtitleIndex(subStreams);
-
-    const info =
-      activeSubIndex == null
-        ? probe
-        : (await playbackInfo(itemId, mediaSourceId, {
-            quality,
-            subtitleIndex: activeSubIndex,
-          })) ?? probe;
+    activeSubIndex = opening.subtitleIndex;
     if (destroyed || !player) return;
     playSessionId = info.playSessionId;
     transcodingUrl = info.transcodingUrl;
@@ -675,7 +677,6 @@
     buildQualityMenu(videojs);
     player.src({ src: sourceUrl(), type: 'application/x-mpegURL' });
     player.one('loadedmetadata', startStallWatchdog);
-    player.on('canplay', () => (videoReady = true));
 
     // Nothing to wait for: the subtitles are already in the picture. The old
     // gate existed because libass had to be ready before the first frame, or

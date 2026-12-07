@@ -3,8 +3,14 @@ import { getTvShowsApi } from '@jellyfin/sdk/lib/utils/api/tv-shows-api';
 import { getItemLookupApi } from '@jellyfin/sdk/lib/utils/api/item-lookup-api';
 import prisma from '../db';
 import { recordUpstream } from './upstreamHealth';
-import { normalizeTitle, classifyMatch, MatchableSeries } from './animeMatch';
-import { closestDatedEpisode, AIR_DATE_TOLERANCE_MS, anilistDateToMs } from './episodeMatch';
+import { normalizeTitle, MatchableSeries } from './animeMatch';
+import {
+  closestDatedEpisode,
+  AIR_DATE_TOLERANCE_MS,
+  anilistDateToMs,
+  dayOf,
+  premiereDelta,
+} from './episodeMatch';
 import {
   RESOLVER_VERSION,
   type RemoteChoice,
@@ -18,7 +24,9 @@ import {
   mergeIdentityPatch,
   clearIdentityOverride,
   isDateVerified,
+  classifyIdentity,
 } from './seriesIdentity';
+import { setAppConfig } from './appConfig';
 import { anilistTvdbMapSize, crosswalkIds, tvdbIdForAnilist, tmdbRefForAnilist } from './anilistTvdbMap';
 import {
   skyhookSearch,
@@ -262,24 +270,9 @@ function yearOf(r: any): number | null {
   return Number.isNaN(t) ? null : new Date(t).getUTCFullYear();
 }
 
-/**
- * The premiere at day precision. The date part is taken verbatim - Jellyfin
- * renders TMDB's release day as local-midnight-in-UTC (`2025-04-29T05:00:00Z`),
- * so parsing the timestamp and flooring it in the wrong zone can shift a day.
- */
+/** The premiere at day precision, taken verbatim - see `dayOf` for why. */
 export function premiereOf(r: any): string | null {
-  const p = r?.PremiereDate;
-  if (typeof p !== 'string') return null;
-  return /^\d{4}-\d{2}-\d{2}/.test(p) ? p.slice(0, 10) : null;
-}
-
-/** |candidate premiere - entry premiere| in ms; null whenever either side is unknown. */
-export function premiereDelta(premiereDate: string | null | undefined, airDateMs: number | null | undefined): number | null {
-  if (!premiereDate || airDateMs == null) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(premiereDate);
-  if (!m) return null;
-  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3]);
-  return Number.isFinite(ms) ? Math.abs(ms - airDateMs) : null;
+  return dayOf(r?.PremiereDate);
 }
 
 function idsFrom(providerIds: Record<string, string> | undefined | null, kind: 'tv' | 'movie') {
@@ -293,6 +286,43 @@ function idsFrom(providerIds: Record<string, string> | undefined | null, kind: '
   };
 }
 
+/**
+ * One Jellyfin remote search (TMDB behind it), movie or series. The TMDB probe
+ * in upstreamProbes.ts sends its request through here too, so it grades the
+ * exact request shape the resolver ships, IncludeDisabledProviders included.
+ */
+export async function remoteSearch(
+  api: Api,
+  kind: 'tv' | 'movie',
+  searchInfo: { Name?: string; Year?: number; ProviderIds?: Record<string, string> },
+  timeoutMs: number
+): Promise<any[]> {
+  const lookup = getItemLookupApi(api);
+  const { data } =
+    kind === 'movie'
+      ? await lookup.getMovieRemoteSearchResults(
+          { movieInfoRemoteSearchQuery: { SearchInfo: searchInfo, IncludeDisabledProviders: true } },
+          { timeout: timeoutMs }
+        )
+      : await lookup.getSeriesRemoteSearchResults(
+          { seriesInfoRemoteSearchQuery: { SearchInfo: searchInfo, IncludeDisabledProviders: true } },
+          { timeout: timeoutMs }
+        );
+  return data ?? [];
+}
+
+/** One remote search result as a candidate, its TMDB id namespaced by `kind`. */
+function candidateFrom(r: any, kind: 'tv' | 'movie', exact: boolean): RemoteCandidate {
+  return {
+    ...idsFrom(r?.ProviderIds, kind),
+    matchedTitle: String(r?.Name ?? ''),
+    exact,
+    year: yearOf(r),
+    image: r?.ImageUrl ?? null,
+    premiereDate: premiereOf(r),
+  };
+}
+
 async function searchOne(
   api: Api,
   kind: 'tv' | 'movie',
@@ -300,21 +330,9 @@ async function searchOne(
   year: number | null | undefined,
   wanted: string[]
 ): Promise<RemoteCandidate[]> {
-  const lookup = getItemLookupApi(api);
-  const searchInfo = { Name: name, ...(year ? { Year: year } : {}) };
   let results: any[] = [];
   try {
-    const { data } =
-      kind === 'movie'
-        ? await lookup.getMovieRemoteSearchResults(
-            { movieInfoRemoteSearchQuery: { SearchInfo: searchInfo, IncludeDisabledProviders: true } },
-            { timeout: 30_000 }
-          )
-        : await lookup.getSeriesRemoteSearchResults(
-            { seriesInfoRemoteSearchQuery: { SearchInfo: searchInfo, IncludeDisabledProviders: true } },
-            { timeout: 30_000 }
-          );
-    results = data ?? [];
+    results = await remoteSearch(api, kind, { Name: name, ...(year ? { Year: year } : {}) }, 30_000);
     // Graded as TMDB rather than Jellyfin: this reaches TMDB *through*
     // Jellyfin, and "Jellyfin is up but its metadata provider is failing" was
     // invisible precisely because the two were never told apart.
@@ -336,18 +354,10 @@ async function searchOne(
   // ("Sylvanian Families"), and a reviewer who is going to look anyway should
   // see the alternatives instead of a yes/no on whichever came first.
   for (const r of results.slice(0, 5)) {
-    const ids = idsFrom(r?.ProviderIds, kind);
-    if (!ids.tvdbId && !ids.tmdbId) continue;
-    const rawName = String(r?.Name ?? '');
-    const got = normalizeTitle(rawName);
-    out.push({
-      ...ids,
-      matchedTitle: rawName,
-      exact: !!got && wantedNorms.includes(got),
-      year: yearOf(r),
-      image: r?.ImageUrl ?? null,
-      premiereDate: premiereOf(r),
-    });
+    const got = normalizeTitle(String(r?.Name ?? ''));
+    const c = candidateFrom(r, kind, !!got && wantedNorms.includes(got));
+    if (!c.tvdbId && !c.tmdbId) continue;
+    out.push(c);
   }
   return out;
 }
@@ -387,33 +397,14 @@ export async function lookupByProviderId(
   tmdbId: string,
   kind?: 'tv' | 'movie' | null
 ): Promise<RemoteCandidate | null> {
-  const lookup = getItemLookupApi(api);
   const kinds: Array<'tv' | 'movie'> = kind ? [kind] : ['tv', 'movie'];
   for (const k of kinds) {
     try {
-      const searchInfo = { ProviderIds: { Tmdb: String(tmdbId) } };
-      const { data } =
-        k === 'movie'
-          ? await lookup.getMovieRemoteSearchResults(
-              { movieInfoRemoteSearchQuery: { SearchInfo: searchInfo, IncludeDisabledProviders: true } },
-              { timeout: 15_000 }
-            )
-          : await lookup.getSeriesRemoteSearchResults(
-              { seriesInfoRemoteSearchQuery: { SearchInfo: searchInfo, IncludeDisabledProviders: true } },
-              { timeout: 15_000 }
-            );
-      const r = (data ?? [])[0];
+      const r = (await remoteSearch(api, k, { ProviderIds: { Tmdb: String(tmdbId) } }, 15_000))[0];
       if (!r) continue;
-      const ids = idsFrom(r?.ProviderIds as Record<string, string> | null | undefined, k);
-      if (ids.tmdbId !== String(tmdbId)) continue;
-      return {
-        ...ids,
-        matchedTitle: String(r?.Name ?? ''),
-        exact: false,
-        year: yearOf(r),
-        image: r?.ImageUrl ?? null,
-        premiereDate: premiereOf(r),
-      };
+      const c = candidateFrom(r, k, false);
+      if (c.tmdbId !== String(tmdbId)) continue;
+      return c;
     } catch {
       /* degrade - the id stays usable, just unnamed */
     }
@@ -518,6 +509,34 @@ export function storedChoice(ex: {
 }
 
 /**
+ * What to search for an entry: its titles, then their base forms (see
+ * baseTitles), in that order and deduplicated. The resolver's skyhook search
+ * and the TVDB check relate records to this one list.
+ */
+function searchTerms(titles: string[]): string[] {
+  return [...new Set([...titles, ...titles.flatMap(baseTitles)])];
+}
+
+/** The year of a `yyyy-mm-dd` day; null when there is no day. */
+function yearOfDay(d: string | null): number | null {
+  return d ? Number(d.slice(0, 4)) : null;
+}
+
+/** A skyhook search row as a candidate - for the sweep and the admin lookup alike. */
+export function candidateFromSkyhook(s: SkyhookSeries, exact: boolean): RemoteCandidate {
+  return {
+    tvdbId: s.tvdbId,
+    tmdbId: null,
+    tmdbKind: null,
+    matchedTitle: s.title,
+    exact,
+    year: yearOfDay(s.firstAired),
+    image: null,
+    premiereDate: s.firstAired,
+  };
+}
+
+/**
  * TVDB-native candidates for a series entry, via skyhook - with schedule
  * evidence for the top matches. Series-first on purpose: TVDB ids are what
  * Sonarr acts on (the measurements are in skyhookIdentity.ts's header).
@@ -533,12 +552,11 @@ async function searchSkyhookCandidates(
   tmdbForTvdb: Map<string, string>;
 }> {
   const titles = q.titles.filter(Boolean).slice(0, 3);
-  const bases = [...new Set(titles.flatMap(baseTitles))].filter((b) => !titles.includes(b));
-  const searched = [...titles, ...new Set(bases)];
+  const searched = searchTerms(titles);
   const wantedNorms = titles.map(normalizeTitle).filter(Boolean);
-  const related: { tvdbId: string; title: string; firstAired: string | null }[] = [];
+  const related: SkyhookSeries[] = [];
   const seen = new Set<string>();
-  for (const term of [...new Set(searched)]) {
+  for (const term of searched) {
     for (const s of await skyhookSearch(term)) {
       if (seen.has(s.tvdbId)) continue;
       seen.add(s.tvdbId);
@@ -567,16 +585,7 @@ async function searchSkyhookCandidates(
       }
     }
     const got = normalizeTitle(s.title);
-    cands.push({
-      tvdbId: s.tvdbId,
-      tmdbId: null,
-      tmdbKind: null,
-      matchedTitle: s.title,
-      exact: !!got && wantedNorms.includes(got),
-      year: s.firstAired ? Number(s.firstAired.slice(0, 4)) : null,
-      image: null,
-      premiereDate: s.firstAired,
-    });
+    cands.push(candidateFromSkyhook(s, !!got && wantedNorms.includes(got)));
   }
   // A candidate whose season premiere lands within tolerance is the strongest
   // evidence in the list - front it so the fallback pick takes it (why
@@ -1151,12 +1160,7 @@ export async function sweepStatus(): Promise<SweepStatus | null> {
 /** Recording the run must never fail the run. */
 async function saveSweepStatus(s: SweepStatus): Promise<void> {
   try {
-    const value = JSON.stringify(s);
-    await prisma.appConfig.upsert({
-      where: { key: SWEEP_STATUS_KEY },
-      update: { value },
-      create: { key: SWEEP_STATUS_KEY, value },
-    });
+    await setAppConfig(SWEEP_STATUS_KEY, JSON.stringify(s));
   } catch (err: any) {
     console.warn('[identity] could not record the sweep status:', err?.message ?? err);
   }
@@ -1234,6 +1238,54 @@ export async function tvdbEvidenceFor(
   };
 }
 
+/** The library keyed by TVDB and by TMDB id, built once per sweep. A later series wins a shared id. */
+interface LibraryIndex {
+  byTvdb: Map<string, MatchableSeries>;
+  byTmdb: Map<string, MatchableSeries>;
+}
+
+function indexLibrary(library: MatchableSeries[]): LibraryIndex {
+  const byTvdb = new Map<string, MatchableSeries>();
+  const byTmdb = new Map<string, MatchableSeries>();
+  for (const s of library) {
+    if (s.tvdbId) byTvdb.set(String(s.tvdbId), s);
+    if (s.tmdbId) byTmdb.set(String(s.tmdbId), s);
+  }
+  return { byTvdb, byTmdb };
+}
+
+/**
+ * Judge one candidate for one entry: the held episode distance, the TVDB
+ * season evidence and the ladder's verdict. Fresh lookups and the re-grade
+ * pass both decide through here, so a new `verdictFor` input cannot reach one
+ * and be missed by the other - re-graded rows would silently be judged
+ * differently from new ones.
+ */
+async function judge(
+  api: Api,
+  hit: RemoteCandidate,
+  evidence: Map<string, TvdbEvidence> | undefined,
+  q: RemoteQuery,
+  index: LibraryIndex
+): Promise<{ verdict: Verdict; rung: string | null; inLib: MatchableSeries | undefined; deltaMs: number | null }> {
+  // Decide on air date, not on how the titles read. Only possible when we
+  // actually hold the candidate - otherwise there are no episodes to date.
+  const inLib =
+    (hit.tvdbId ? index.byTvdb.get(hit.tvdbId) : undefined) ??
+    (hit.tmdbId && hit.tmdbKind === 'tv' ? index.byTmdb.get(hit.tmdbId) : undefined);
+  const deltaMs = await episodeDeltaMs(api, inLib, q.airDateMs);
+  const tvdb = await tvdbEvidenceFor(evidence, hit, inLib, deltaMs, q.airDateMs ?? null);
+  const yearDelta =
+    hit.year != null && q.year != null ? Math.abs(hit.year - q.year) : null;
+  const { verdict, rung } = verdictFor({
+    exact: hit.exact, inLibrary: !!inLib, deltaMs, yearDelta, kind: hit.tmdbKind,
+    premiereDeltaMs: premiereDelta(hit.premiereDate, q.airDateMs ?? null),
+    tvdbSeasonDeltaMs: tvdb.seasonDeltaMs,
+    tvdbHasUndatedFutureSeason: tvdb.undatedFutureSeason,
+  });
+  return { verdict, rung, inLib, deltaMs };
+}
+
 /** The entry's own episode distance, when we hold the candidate. */
 async function episodeDeltaMs(
   api: Api,
@@ -1271,16 +1323,10 @@ async function episodeDeltaMs(
  */
 export async function regradeStoredRows(
   api: Api,
-  library: MatchableSeries[],
+  index: LibraryIndex,
   entryById: Map<number, RemoteQuery>,
   max: number
 ): Promise<{ regraded: number; promoted: number; flagged: number; stamped: number }> {
-  const byTvdb = new Map<string, MatchableSeries>();
-  const byTmdb = new Map<string, MatchableSeries>();
-  for (const s of library) {
-    if (s.tvdbId) byTvdb.set(String(s.tvdbId), s);
-    if (s.tmdbId) byTmdb.set(String(s.tmdbId), s);
-  }
   // Any machine-decided row carrying an id, written by an older resolver. The
   // version stamp replaced a check for candidates lacking `premiereDate`, which
   // only ever healed that one migration; `needsRegrade` generalises it, so every
@@ -1322,17 +1368,19 @@ export async function regradeStoredRows(
       source: ex.source, confirmed: ex.confirmed, rejected: ex.rejected,
       tvdbId: ex.tvdbId, tmdbId: ex.tmdbId, resolverVersion: ex.resolverVersion,
     })) continue;
-    const cands = ex.candidates ?? [];
+    const cands = (ex.candidates ?? []).map((c) => ({ ...c, premiereDate: c.premiereDate ?? null }));
+    // Every exit writes the stamp, or the row recycles through this pass
+    // forever. This one keeps what's stored and changes nothing else.
+    const stampUnchanged = () => setIdentityOverride(mergeIdentityPatch(ex, {
+      anilistId: row.anilistId,
+      tvdbId: ex.tvdbId, tmdbId: ex.tmdbId, tmdbKind: ex.tmdbKind,
+      candidates: cands,
+      confirmed: ex.confirmed, rejected: ex.rejected, pending: ex.pending,
+    }));
     const entry = entryById.get(row.anilistId);
     if (!entry) {
-      // Aged out of the season cache - nothing to grade against. Stamp the key
-      // so the row doesn't recycle through this pass forever, changing nothing.
-      await setIdentityOverride(mergeIdentityPatch(ex, {
-        anilistId: row.anilistId,
-        tvdbId: ex.tvdbId, tmdbId: ex.tmdbId, tmdbKind: ex.tmdbKind,
-        candidates: cands.map((c) => ({ ...c, premiereDate: c.premiereDate ?? null })),
-        confirmed: ex.confirmed, rejected: ex.rejected, pending: ex.pending,
-      }));
+      // Aged out of the season cache - nothing to grade against.
+      await stampUnchanged();
       stamped++;
       continue;
     }
@@ -1355,29 +1403,12 @@ export async function regradeStoredRows(
     const hit = reuse ?? found?.chosen ?? null;
     if (!hit) {
       // Nothing to decide with - the search found nothing today, or the row had
-      // no recoverable stored choice. Keep what's stored, stamped.
-      await setIdentityOverride(mergeIdentityPatch(ex, {
-        anilistId: row.anilistId,
-        tvdbId: ex.tvdbId, tmdbId: ex.tmdbId, tmdbKind: ex.tmdbKind,
-        candidates: cands.map((c) => ({ ...c, premiereDate: c.premiereDate ?? null })),
-        confirmed: ex.confirmed, rejected: ex.rejected, pending: ex.pending,
-      }));
+      // no recoverable stored choice.
+      await stampUnchanged();
       stamped++;
       continue;
     }
-    const inLib =
-      (hit.tvdbId ? byTvdb.get(hit.tvdbId) : undefined) ??
-      (hit.tmdbId && hit.tmdbKind === 'tv' ? byTmdb.get(hit.tmdbId) : undefined);
-    const deltaMs = await episodeDeltaMs(api, inLib, entry.airDateMs);
-    const tvdb = await tvdbEvidenceFor(found?.tvdbEvidence, hit, inLib, deltaMs, entry.airDateMs ?? null);
-    const yearDelta =
-      hit.year != null && entry.year != null ? Math.abs(hit.year - entry.year) : null;
-    const { verdict, rung } = verdictFor({
-      exact: hit.exact, inLibrary: !!inLib, deltaMs, yearDelta, kind: hit.tmdbKind,
-      premiereDeltaMs: premiereDelta(hit.premiereDate, entry.airDateMs ?? null),
-      tvdbSeasonDeltaMs: tvdb.seasonDeltaMs,
-      tvdbHasUndatedFutureSeason: tvdb.undatedFutureSeason,
-    });
+    const { verdict, rung, inLib } = await judge(api, hit, found?.tvdbEvidence, entry, index);
     const nowPending = verdict !== 'accept';
     if (ex.pending && !nowPending) promoted++;
     if (!ex.pending && nowPending) flagged++;
@@ -1389,7 +1420,7 @@ export async function regradeStoredRows(
       // On a re-decide there is no new search, so the stored list stands - and
       // must be written back, or re-deciding would erase the candidates the
       // review picker offers.
-      candidates: found?.candidates ?? cands.map((c) => ({ ...c, premiereDate: c.premiereDate ?? null })),
+      candidates: found?.candidates ?? cands,
       year: hit.year ?? ex.year,
       pending: nowPending,
       note: verdict === 'accept' && rung ? `remote: ${rung}` : 'remote: unverified',
@@ -1608,7 +1639,7 @@ export function mergeTvdbCandidate(
   r: TvdbRecord
 ): RemoteChoice[] {
   const list = [...(cands ?? [])];
-  const year = r.firstAired ? Number(r.firstAired.slice(0, 4)) || null : null;
+  const year = yearOfDay(r.firstAired) || null;
   const i = list.findIndex(
     (c) => (!!c.tvdbId && c.tvdbId === r.tvdbId)
       || (!!stored.tvdbId && c.tvdbId === stored.tvdbId)
@@ -1765,7 +1796,7 @@ export async function fillTvdbGaps(
     if (!ex || !entry) continue;
     stats.checked++;
     const titles = entry.titles.filter(Boolean).slice(0, 3);
-    const searched = [...new Set([...titles, ...titles.flatMap(baseTitles)])];
+    const searched = searchTerms(titles);
     let records: TvdbRecord[] | null;
     if (row.cls === 'verify') {
       // One request: the stored id's own record. No search - the id is known.
@@ -1905,7 +1936,7 @@ export async function runRemoteIdentitySweep(
     // schedule that reflects how fast the answer can change (see retryAfterFor).
     const asked = await prisma.seriesIdentity.findMany({
       where: { source: 'remote' },
-      select: { anilistId: true, updatedAt: true },
+      select: { anilistId: true, updatedAt: true, tvdbId: true, tmdbId: true },
     });
     const askedAt = new Map(asked.map((r) => [r.anilistId, r.updatedAt.getTime()]));
     // See planSweep for the rules; `eligible` there is what FUTURE runs will
@@ -1931,32 +1962,13 @@ export async function runRemoteIdentitySweep(
       const t = { id: 0, title: 0, notHeld: 0, noMatch: 0 };
       const films = opts?.heldFilmTmdbIds ?? new Set<string>();
       for (const [anilistId, q] of entryById) {
-        const ident = resolveIdentity(anilistId);
-        t[
-          classifyMatch(
-            {
-              tvdbId: ident.tvdbId,
-              tmdbId: ident.tmdbId,
-              tmdbKind: ident.tmdbKind,
-              titles: q.titles,
-              // Same rule as the viewer path: a resolver guess is positive-only.
-              idIsAuthoritative: ident.source !== 'remote' || ident.confirmed,
-              rejected: ident.rejected,
-            },
-            library,
-            films
-          )
-        ]++;
+        t[classifyIdentity(anilistId, q.titles, library, films)]++;
       }
       return t;
     };
 
-    const byTvdb = new Map<string, MatchableSeries>();
-    const byTmdb = new Map<string, MatchableSeries>();
-    for (const s of library) {
-      if (s.tvdbId) byTvdb.set(String(s.tvdbId), s);
-      if (s.tmdbId) byTmdb.set(String(s.tmdbId), s);
-    }
+    const index = indexLibrary(library);
+    const { byTvdb, byTmdb } = index;
 
     // Backfill rows written before ids were completed at write time: a stored
     // remote row missing one id space gains its sibling once the library or
@@ -1964,12 +1976,9 @@ export async function runRemoteIdentitySweep(
     // completeIdentityIds). Pure in-memory joins - cheap, idempotent, and the
     // merge preserves the row's provenance while the identity-change hook
     // busts any cached verdict.
+    // `asked` is this same query, and nothing has written since it was read.
     let backfilled = 0;
-    const stored = await prisma.seriesIdentity.findMany({
-      where: { source: 'remote' },
-      select: { anilistId: true, tvdbId: true, tmdbId: true },
-    });
-    for (const row of stored) {
+    for (const row of asked) {
       if ((row.tvdbId && row.tmdbId) || (!row.tvdbId && !row.tmdbId)) continue;
       const ex = rawIdentityOverride(row.anilistId);
       if (!ex) continue;
@@ -2067,7 +2076,7 @@ export async function runRemoteIdentitySweep(
       console.log(`[identity] dated ${dated} legacy row(s) via remote lookup`);
     }
 
-    const rg = await regradeStoredRows(api, library, entryById, opts?.regradeMax ?? REGRADE_PER_RUN);
+    const rg = await regradeStoredRows(api, index, entryById, opts?.regradeMax ?? REGRADE_PER_RUN);
     if (rg.regraded) {
       console.log(
         `[identity] re-graded ${rg.regraded} stored row(s) with premiere dates ` +
@@ -2115,21 +2124,7 @@ export async function runRemoteIdentitySweep(
       const found = await resolveRemoteIdentity(api, q);
       const hit = found?.chosen ?? null;
       if (found && hit) {
-        // Decide on air date, not on how the titles read. Only possible when we
-        // actually hold the candidate - otherwise there are no episodes to date.
-        const inLib =
-          (hit.tvdbId ? byTvdb.get(hit.tvdbId) : undefined) ??
-          (hit.tmdbId && hit.tmdbKind === 'tv' ? byTmdb.get(hit.tmdbId) : undefined);
-        const deltaMs = await episodeDeltaMs(api, inLib, q.airDateMs);
-        const tvdb = await tvdbEvidenceFor(found.tvdbEvidence, hit, inLib, deltaMs, q.airDateMs ?? null);
-        const yearDelta =
-          hit.year != null && q.year != null ? Math.abs(hit.year - q.year) : null;
-        const { verdict, rung } = verdictFor({
-          exact: hit.exact, inLibrary: !!inLib, deltaMs, yearDelta, kind: hit.tmdbKind,
-          premiereDeltaMs: premiereDelta(hit.premiereDate, q.airDateMs ?? null),
-          tvdbSeasonDeltaMs: tvdb.seasonDeltaMs,
-          tvdbHasUndatedFutureSeason: tvdb.undatedFutureSeason,
-        });
+        const { verdict, rung, inLib, deltaMs } = await judge(api, hit, found.tvdbEvidence, q, index);
         if (verdict === 'reject') {
           // We hold this series and its episodes are nowhere near the entry's
           // premiere, so the candidate is a different work. Record only that

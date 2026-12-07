@@ -55,9 +55,8 @@ def main() -> int:
         print("no cached jellyfinLibrary - start the backend and load a season first", flush=True)
         return 1
     library = json.loads(lib_raw)["series"]
-    # Keep only what the matcher reads. The full rows carry itemId and other
-    # fields the pure matcher never touches, and a fixture should not imply
-    # otherwise.
+    # Keep only what the matcher reads. The full rows carry fields the pure
+    # matcher never touches, and a fixture should not imply otherwise.
     trimmed = [
         {"id": s["id"], "title": s["title"], "norms": s["norms"],
          "tvdbId": s.get("tvdbId"), "tmdbId": s.get("tmdbId")}

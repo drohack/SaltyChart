@@ -31,15 +31,12 @@
  */
 
 import { Router } from 'express';
-import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import prisma from '../db';
-import { requireAuth, requireAdmin, AuthRequest } from '../middleware/auth';
+import { requireAuth, requireAdmin, AuthRequest, setPassword } from '../middleware/auth';
 import { getMailer, mailErrorInfo, testMail, SmtpNotConfiguredError } from '../lib/mailer';
 
 const router = Router();
-
-const SALT_ROUNDS = 10;
 
 function parseId(raw: string): number | null {
   const id = parseInt(raw, 10);
@@ -210,13 +207,9 @@ router.post('/:id/clear-password', requireAuth, requireAdmin, async (req: AuthRe
       });
     }
 
-    const unusable = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), SALT_ROUNDS);
-    await prisma.user.update({
-      where: { id },
-      // The bump signs them out everywhere. Clearing a password is usually done
-      // because someone else may have had it.
-      data: { password: unusable, tokenVersion: { increment: 1 } },
-    });
+    // setPassword also signs them out everywhere. Clearing a password is
+    // usually done because someone else may have had it.
+    await setPassword(id, crypto.randomBytes(32).toString('hex'));
     res.json({ ok: true, username: target.username, needsCode: !!target.emailVerifiedAt });
   } catch (err) {
     console.error('[adminUsers] clear password failed', err);

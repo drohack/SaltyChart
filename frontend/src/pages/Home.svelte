@@ -11,7 +11,7 @@ import { get } from 'svelte/store';
 import { onMount, tick } from 'svelte';
 
 import type { Season } from '../stores/season';
-import { nextSeasonInfo } from '../stores/season';
+import { currentSeason, nextSeasonInfo } from '../stores/season';
 import { apiFetch, apiJson, QUICK, SEASON } from '../lib/remote';
 import { createSaveQueue } from '../lib/saveQueue';
 import { options } from '../stores/options';
@@ -41,21 +41,11 @@ import { options } from '../stores/options';
   let daysUntilNext: number | null = null;
   let nextSeasonLabel: string = '';
 
-  async function updateCountdown() {
+  function updateCountdown() {
     // From the browser's date, not AniList: seasons start on fixed months, so
     // the banner needs no request (and the browser must never call AniList).
-
     const today = new Date();
-    const curSeason = ((): Season => {
-      const m = today.getMonth();
-      if (m <= 2) return 'WINTER';
-      if (m <= 5) return 'SPRING';
-      if (m <= 8) return 'SUMMER';
-      return 'FALL';
-    })();
-
-    const curYear = today.getFullYear();
-    const next = nextSeasonInfo(curSeason, curYear);
+    const next = nextSeasonInfo(currentSeason(today), today.getFullYear());
     const msPerDay = 86_400_000;
     daysUntilNext = Math.max(0, Math.ceil((next.starts.getTime() - today.getTime()) / msPerDay));
     nextSeasonLabel = `${next.season} ${next.year}`;
@@ -131,62 +121,21 @@ import { options } from '../stores/options';
   // Search query for filtering by title variants or user's custom names
   let searchQuery: string = '';
 
-  $: tvAnimeFiltered = tvAnime.filter((a) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const t = a.title;
-    // Match official titles
-    if ([t.english, t.romaji, t.native].some(ts => ts?.toLowerCase().includes(q))) {
-      return true;
-    }
-    // Match user's custom name if present in watchList
-    const entry = watchListByMediaId.get(a.id);
-    return entry?.customName?.toLowerCase().includes(q) ?? false;
-  });
+  $: searchTerm = searchQuery.trim().toLowerCase();
 
-  $: tvShortsFiltered = tvShorts.filter((a) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
+  /** An official title, or the viewer's own name for the show, contains `term`. */
+  function matchesSearch(a: any, term: string, byId: Map<number, any>): boolean {
     const t = a.title;
-    if ([t.english, t.romaji, t.native].some(ts => ts?.toLowerCase().includes(q))) {
-      return true;
-    }
-    const entry = watchListByMediaId.get(a.id);
-    return entry?.customName?.toLowerCase().includes(q) ?? false;
-  });
+    if ([t.english, t.romaji, t.native].some((ts) => ts?.toLowerCase().includes(term))) return true;
+    return byId.get(a.id)?.customName?.toLowerCase().includes(term) ?? false;
+  }
 
-  $: leftoversFiltered = leftovers.filter((a) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const t = a.title;
-    if ([t.english, t.romaji, t.native].some(ts => ts?.toLowerCase().includes(q))) {
-      return true;
-    }
-    const entry = watchListByMediaId.get(a.id);
-    return entry?.customName?.toLowerCase().includes(q) ?? false;
-  });
-
-  $: ovaOnaSpecialFiltered = ovaOnaSpecial.filter((a) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const t = a.title;
-    if ([t.english, t.romaji, t.native].some(ts => ts?.toLowerCase().includes(q))) {
-      return true;
-    }
-    const entry = watchListByMediaId.get(a.id);
-    return entry?.customName?.toLowerCase().includes(q) ?? false;
-  });
-
-  $: moviesFiltered = movies.filter((a) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    const t = a.title;
-    if ([t.english, t.romaji, t.native].some(ts => ts?.toLowerCase().includes(q))) {
-      return true;
-    }
-    const entry = watchListByMediaId.get(a.id);
-    return entry?.customName?.toLowerCase().includes(q) ?? false;
-  });
+  // The term and the map are arguments so Svelte re-filters when either changes.
+  $: tvAnimeFiltered = searchTerm ? tvAnime.filter((a) => matchesSearch(a, searchTerm, watchListByMediaId)) : tvAnime;
+  $: tvShortsFiltered = searchTerm ? tvShorts.filter((a) => matchesSearch(a, searchTerm, watchListByMediaId)) : tvShorts;
+  $: leftoversFiltered = searchTerm ? leftovers.filter((a) => matchesSearch(a, searchTerm, watchListByMediaId)) : leftovers;
+  $: ovaOnaSpecialFiltered = searchTerm ? ovaOnaSpecial.filter((a) => matchesSearch(a, searchTerm, watchListByMediaId)) : ovaOnaSpecial;
+  $: moviesFiltered = searchTerm ? movies.filter((a) => matchesSearch(a, searchTerm, watchListByMediaId)) : movies;
 
   // Per-section loading: the current-season sections and the Leftovers
   // section each render as soon as their own fetch lands (no all-or-nothing
@@ -852,6 +801,9 @@ let autoRename = false;
       listLanded = false;
       listError = null;
       fetchAnime(); // no debounce needed - user interaction is limited
+      // Recorded here so the login block above sees this user served and does
+      // not send the same request again on the first pass.
+      _catchUpFetchedFor = $userName;
       fetchCatchUpUsers();
     }
   }

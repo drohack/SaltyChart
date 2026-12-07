@@ -91,6 +91,16 @@ export function ownerEmail(
   return best ? best.email : null;
 }
 
+/** The owner's address (`ownerEmail` over every admin row), or null. */
+export async function ownerAddress(): Promise<string | null> {
+  return ownerEmail(
+    await prisma.user.findMany({
+      where: { isAdmin: true },
+      select: { id: true, email: true, emailVerifiedAt: true },
+    }),
+  );
+}
+
 /**
  * Who hears about it by default: the owner, alone.
  *
@@ -100,11 +110,7 @@ export function ownerEmail(
  * added on /admin/status, which is the place that choice belongs.
  */
 async function defaultRecipients(): Promise<string[]> {
-  const rows = await prisma.user.findMany({
-    where: { isAdmin: true },
-    select: { id: true, email: true, emailVerifiedAt: true },
-  });
-  const owner = ownerEmail(rows);
+  const owner = await ownerAddress();
   // The extras someone typed on /admin/status, folded in and de-duplicated by
   // the one function that owns that rule. Without this the page offered a box
   // that governed nothing - and a setting that silently does nothing is worse

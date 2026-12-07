@@ -1,4 +1,15 @@
 /**
+ * Code, HTTP status and message of an error a catch knows the origin of - the
+ * fields that never carry a header. `jellyfinErrorInfo` and `sonarrErrorInfo`
+ * are this under the name their callers look for.
+ */
+export function errorSummary(err: any): string {
+  const status = err?.response?.status;
+  const parts = [err?.code, status ? `HTTP ${status}` : null, err?.message].filter(Boolean);
+  return parts.length ? parts.join(' ') : String(err);
+}
+
+/**
  * A loggable description of ANY error, with nothing that could carry a header.
  *
  * `jellyfinErrorInfo` / `sonarrErrorInfo` / `mailErrorInfo` cover the catches

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { safeErrorText } from '../lib/safeError';
 import prisma from '../db';
+import { readCachedSeason } from '../lib/seasonCache';
 import { requireAuth, requireAdmin, AuthRequest } from '../middleware/auth';
 import { resolveIdentity, identityReady, matchGrade, isIdConfident } from '../lib/seriesIdentity';
 
@@ -13,6 +14,9 @@ import {
   selectForSonarrDetailed,
   listRequests,
   seasonsForSonarr,
+  isUnverified,
+  isWithinAirWindow,
+  airWindowOpensMs,
   DEFAULT_WITHIN_DAYS,
   type SeasonRef,
   type SonarrCandidate,
@@ -37,11 +41,16 @@ import {
   MARKER_TAG_DEFAULT,
   withMarker,
   SONARR_SNAPSHOT_KEY,
-  type SonarrConfig,
+  readSnapshotStatus,
+  snapshotView,
+  snapshotSeries,
+  type SnapshotStatus,
   type SonarrSnapshot,
-  type SonarrQualityProfile,
+  type SonarrSeries,
   type OurSeriesSnapshot,
 } from '../lib/sonarrApi';
+import { setAppConfig } from '../lib/appConfig';
+import { anilistDateToMs } from '../lib/episodeMatch';
 import {
   planPushRun,
   newlyHeldToRecord,
@@ -51,11 +60,11 @@ import {
   pushForEntry,
   unattachedFailures,
   sonarrValidationMessages,
+  nextAttempts,
   type PushRow,
   type PushStatus,
   type PushCandidate,
   type SkipReason,
-  type Orphan,
 } from '../lib/sonarrPush';
 import { isValidSeason, isValidYear, seasonOverride, type Season } from '../lib/validateSeason';
 import { alreadyRanToday } from '../lib/scheduling';
@@ -70,15 +79,12 @@ import {
   combine,
   isWanted,
   isUnaired,
-  anilistMs,
   skipReasonText,
   needsAttention,
   watchable,
-  DAY_MS,
   type EntryStatus,
   type Availability,
 } from '../lib/entryStatus';
-import { isWithinAirWindow } from '../lib/sonarrSelect';
 
 /**
  * Sonarr auto-add: which new seasonal series should be grabbed, added once each.
@@ -86,7 +92,8 @@ import { isWithinAirWindow } from '../lib/sonarrSelect';
  *   POST /api/sonarr/push          -> add the pending candidates, at most `cap`
  *   GET  /api/sonarr/push/preview  -> the same plan, nothing written
  *
- * **Every route in this file requires `requireAuth` + `requireAdmin`.** There is
+ * **Every route in this file requires `requireAuth` + `requireAdmin`**, applied
+ * once by `router.use` so a new route gets it without asking. There is
  * no public route here at all - the one that existed, `GET /list`, was the
  * Custom List Sonarr polled, and it went away with the list. If you add a route,
  * it is admin-only unless you can argue otherwise in writing.
@@ -146,9 +153,8 @@ import { isWithinAirWindow } from '../lib/sonarrSelect';
  */
 
 const router = Router();
-
-/** Where the last snapshot's outcome is persisted, for the admin status line. */
-const SNAPSHOT_KEY = SONARR_SNAPSHOT_KEY;
+// Once, for the whole router, so a new route cannot be added without it.
+router.use(requireAuth, requireAdmin);
 
 /** Master switch: may we actually add series to Sonarr? */
 const PUSH_KEY = 'sonarrPushEnabled';
@@ -182,89 +188,6 @@ const DEFAULT_CAP = 10;
 async function pushEnabled(): Promise<boolean> {
   const row = await prisma.appConfig.findUnique({ where: { key: PUSH_KEY } });
   return row?.value === 'true';
-}
-
-/**
- * The last snapshot's outcome, and the Sonarr-side facts it observed.
- *
- * The ids are cached here on purpose. `/api/v3/series` returns this
- * deployment's whole library - **2,324 series, measured at 14.7 s** - and the
- * report used to call it on every page load, which meant opening the admin page
- * pulled the entire Sonarr library and then lost a race against its own 15 s
- * client timeout. The page now reads what the hourly snapshot already fetched
- * and says how old it is, with *Run snapshot now* to refresh. Same instinct as
- * every other upstream answer in this app: cache it, show its age, never make
- * someone wait on it.
- */
-interface SnapshotStatus {
-  at: string;
-  ok: boolean;
-  seriesCount: number;
-  error?: string;
-  /** Why a run deliberately changed nothing, when it did. */
-  skipped?: string;
-  /** tvdbIds Sonarr held at snapshot time. */
-  heldIds?: number[];
-  /** tvdbIds on Sonarr's Import List Exclusions. */
-  excludedIds?: number[];
-  /** Held tvdbIds carrying the MARKER tag - i.e. ones that are ours. */
-  taggedIds?: number[];
-  /** How many carry ANY applied tag. Only ever a comparison, never ownership. */
-  taggedAnyCount?: number;
-  orphans?: Orphan[];
-  /**
-   * The marker-tagged series themselves, for the library check
-   * (`lib/libraryCheck.ts`), so it never has to pull the 2,400-series library
-   * to find out which ones are ours.
-   */
-  ours?: OurSeriesSnapshot[];
-  /**
-   * Held series the current/next season's entries point at that we did NOT
-   * add - sequels and hand-added shows. Audited too, so the English column on
-   * /admin/sonarr covers every row Sonarr holds, not only marker-tagged ones.
-   * Never used to decide ownership; that stays the marker's job.
-   */
-  seasonHeld?: OurSeriesSnapshot[];
-  /** Quality profiles, so the report can name the configured one and say whether it upgrades. */
-  profiles?: SonarrQualityProfile[];
-}
-
-/**
- * The freshness of the cached season is irrelevant here, so unlike
- * `routes/anime.ts` there is no TTL comparison at all - which also means there
- * is no second copy of `SEASON_TTL_SECONDS` (module-private over there) to drift
- * out of step. A season we have never fetched simply contributes nothing.
- *
- * The `''` format key is the no-format-filter row, mirroring the convention in
- * `routes/anime.ts`: SQLite forbids NULL in a composite primary key, so the
- * unfiltered season is stored under an empty string. Reading the `'TV'` row
- * instead would silently drop every TV_SHORT.
- */
-async function readCachedSeason(ref: SeasonRef): Promise<unknown[]> {
-  const rows = (await prisma.$queryRawUnsafe(
-    `SELECT data
-       FROM   "SeasonCache"
-       WHERE  season = ?
-       AND    year   = ?
-       AND    format = ?
-       LIMIT  1`,
-    ref.season,
-    ref.year,
-    ''
-  )) as { data: string }[];
-
-  if (!rows.length) return [];
-  try {
-    const parsed = JSON.parse(rows[0].data);
-    // A cached-but-empty season is a real row (SUMMER 2027 was one), and it
-    // means "we asked and there is nothing yet" - not "not cached".
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    // A corrupt row degrades to "this season contributes nothing", never a 500
-    // on the report or a push.
-    console.warn(`[sonarr] unparseable SeasonCache row for ${ref.season} ${ref.year}`);
-    return [];
-  }
 }
 
 /** anilistId -> tvdbId for the force-include overlay. Tiny; read per request. */
@@ -386,7 +309,7 @@ async function assemble(refs: SeasonRef[], now: Date): Promise<Assembled> {
   const entries: unknown[] = [];
   const perSeason: Assembled['perSeason'] = [];
   for (const ref of refs) {
-    const rows = await readCachedSeason(ref);
+    const { entries: rows } = await readCachedSeason(ref.season, ref.year, 'sonarr');
     perSeason.push({ season: ref.season, year: ref.year, cached: rows.length });
     entries.push(...rows);
   }
@@ -443,14 +366,16 @@ function latest(dates: (Date | null)[]): string | null {
   return t.length ? new Date(Math.max(...t)).toISOString() : null;
 }
 
-async function readSnapshotStatus(): Promise<SnapshotStatus | null> {
-  const row = await prisma.appConfig.findUnique({ where: { key: SNAPSHOT_KEY } });
-  if (!row?.value) return null;
-  try {
-    return JSON.parse(row.value) as SnapshotStatus;
-  } catch {
-    return null;   // a corrupt row reads as "never ran", never as a throw
-  }
+/** One held series in the shape the snapshot stores it. */
+function toOurs(s: SonarrSeries): OurSeriesSnapshot {
+  return {
+    sonarrId: s.id,
+    tvdbId: s.tvdbId,
+    title: s.title,
+    titleSlug: s.titleSlug ?? null,
+    qualityProfileId: s.qualityProfileId ?? null,
+    episodeFileCount: s.episodeFileCount ?? 0,
+  };
 }
 
 /**
@@ -480,20 +405,6 @@ export async function runSonarrSnapshot(): Promise<SnapshotStatus> {
   }
 
   const snapshot: SonarrSnapshot = await fetchSnapshot(cfg);
-  const [assembled, tags, profiles] = await Promise.all([
-    assemble(seasonsForSonarr(now), now),
-    snapshot.ok ? sonarrTags(cfg) : Promise.resolve(null),
-    snapshot.ok ? sonarrQualityProfiles(cfg) : Promise.resolve(null),
-  ]);
-  // **The marker tag only**, never the whole applied set. `anime` is applied too
-  // and sits on 692 series here, so counting any of our tags reported shows the
-  // owner had for years as ours - measured on the live instance 2026-08-10.
-  const markerId = resolveTagIds([cfg.markerTag], tags).ids[0] ?? null;
-  // Every applied tag, counted separately. It is not used to decide ownership -
-  // that is the marker's job - but having both numbers is what makes "the
-  // marker is a strict subset of our tags" checkable instead of assumed, and it
-  // is the difference the page shows: 692 carry `anime`, 4 carry `saltychart`.
-  const allTagIds = resolveTagIds(cfg.tags, tags).ids;
 
   // A read that returned nothing is "could not ask", not "the library is empty".
   // The precedent is real: an analysis script written during this feature's
@@ -505,14 +416,36 @@ export async function runSonarrSnapshot(): Promise<SnapshotStatus> {
       : undefined;
   const trusted = snapshot.ok && !skipped;
 
+  const [assembled, tags, profiles, exclusions] = await Promise.all([
+    assemble(seasonsForSonarr(now), now),
+    snapshot.ok ? sonarrTags(cfg) : Promise.resolve(null),
+    snapshot.ok ? sonarrQualityProfiles(cfg) : Promise.resolve(null),
+    // Exclusions are read here rather than in `/report` for the same reason the
+    // ids are cached: the report must not make a page load wait on Sonarr.
+    trusted ? sonarrExclusions(cfg) : Promise.resolve(null),
+  ]);
+  // **The marker tag only**, never the whole applied set. `anime` is applied too
+  // and sits on 692 series here, so counting any of our tags reported shows the
+  // owner had for years as ours - measured on the live instance 2026-08-10.
+  const markerId = resolveTagIds([cfg.markerTag], tags).ids[0] ?? null;
+  // Every applied tag, counted separately. It is not used to decide ownership -
+  // that is the marker's job - but having both numbers is what makes "the
+  // marker is a strict subset of our tags" checkable instead of assumed, and it
+  // is the difference the page shows: 692 carry `anime`, 4 carry `saltychart`.
+  const allTagIds = resolveTagIds(cfg.tags, tags).ids;
+
   const heldIds = new Set(snapshot.series.map((s) => s.tvdbId));
   const orphans = trusted
     ? findOrphans(assembled.pushes, currentIdentityMap(assembled.entries), heldIds)
     : [];
 
-  // Exclusions are read here rather than in `/report` for the same reason the
-  // ids are cached: the report must not make a page load wait on Sonarr.
-  const exclusions = trusted ? await sonarrExclusions(cfg) : null;
+  // The tvdbIds this season's entries point at, proposed or not - what
+  // `seasonHeld` is drawn from.
+  const seasonWant = new Set<number>(assembled.items.map((i) => i.tvdbId));
+  for (const r of assembled.rejected) {
+    const id = typeof r.entry?.id === 'number' ? Number(resolveIdentity(r.entry.id).tvdbId) : NaN;
+    if (Number.isInteger(id) && id > 0) seasonWant.add(id);
+  }
 
   const status: SnapshotStatus = {
     at: now.toISOString(),
@@ -535,31 +468,10 @@ export async function runSonarrSnapshot(): Promise<SnapshotStatus> {
               ? []
               : snapshot.series
                   .filter((s) => s.tags.includes(markerId))
-                  .map((s) => ({
-                    sonarrId: s.id,
-                    tvdbId: s.tvdbId,
-                    title: s.title,
-                    titleSlug: s.titleSlug ?? null,
-                    qualityProfileId: s.qualityProfileId ?? null,
-                    episodeFileCount: s.episodeFileCount ?? 0,
-                  })),
-          seasonHeld: (() => {
-            const want = new Set<number>(assembled.items.map((i) => i.tvdbId));
-            for (const r of assembled.rejected) {
-              const id = typeof r.entry?.id === 'number' ? Number(resolveIdentity(r.entry.id).tvdbId) : NaN;
-              if (Number.isInteger(id) && id > 0) want.add(id);
-            }
-            return snapshot.series
-              .filter((s) => want.has(s.tvdbId) && (markerId === null || !s.tags.includes(markerId)))
-              .map((s) => ({
-                sonarrId: s.id,
-                tvdbId: s.tvdbId,
-                title: s.title,
-                titleSlug: s.titleSlug ?? null,
-                qualityProfileId: s.qualityProfileId ?? null,
-                episodeFileCount: s.episodeFileCount ?? 0,
-              }));
-          })(),
+                  .map(toOurs),
+          seasonHeld: snapshot.series
+            .filter((s) => seasonWant.has(s.tvdbId) && (markerId === null || !s.tags.includes(markerId)))
+            .map(toOurs),
           ...(profiles ? { profiles } : {}),
           taggedAnyCount: allTagIds.length
             ? snapshot.series.filter((s) => s.tags.some((t) => allTagIds.includes(t))).length
@@ -569,11 +481,7 @@ export async function runSonarrSnapshot(): Promise<SnapshotStatus> {
         }
       : {}),
   };
-  await prisma.appConfig.upsert({
-    where: { key: SNAPSHOT_KEY },
-    update: { value: JSON.stringify(status) },
-    create: { key: SNAPSHOT_KEY, value: JSON.stringify(status) },
-  });
+  await setAppConfig(SONARR_SNAPSHOT_KEY, JSON.stringify(status));
   return status;
 }
 
@@ -595,7 +503,7 @@ function describe(e: CacheEntry) {
   // a proposed one - the two tables share a fixed column layout, and a column
   // that exists in one and not the other is what made them fail to line up.
   // Null is normal on a `noUsableTvdbId` row, and renders blank.
-  const identity = typeof e.id === 'number' ? resolveIdentity(e.id) : null;
+  const identity = typeof e.id === 'number' ? sonarrIdentity(e.id) : null;
   const tvdb = identity ? Number(identity.tvdbId) : NaN;
   return {
     anilistId: e.id ?? null,
@@ -604,7 +512,7 @@ function describe(e: CacheEntry) {
     grade: identity ? matchGrade(identity) : 'none',
     // Same rule as the selection: anything not confident needs an
     // acknowledged Include, so the button reads "Include anyway".
-    unverified: !!identity && (identity.pending || identity.rejected || !isIdConfident(identity)),
+    unverified: isUnverified(identity),
     matchedTitle: identity?.matchedTitle ?? null,
     gradeNote: identity?.note ?? null,
     tvdbId: Number.isInteger(tvdb) && tvdb > 0 ? tvdb : null,
@@ -669,7 +577,8 @@ function describeProposed(item: SonarrPushItem, entries: unknown[]) {
 // ADMIN - every route below requires the admin account. There are no others.
 // ---------------------------------------------------------------------------
 
-interface PushPlan {
+/** The plan as the page sees it - what `/push/preview` sends. */
+interface ShownPushPlan {
   enabled: boolean;
   cap: number;
   /** Reasons a push cannot run at all. Empty means it can. */
@@ -677,6 +586,10 @@ interface PushPlan {
   toPush: Array<ReturnType<typeof describeProposed>>;
   deferred: Array<ReturnType<typeof describeProposed>>;
   skipped: Array<ReturnType<typeof describeProposed> & { reason: string }>;
+}
+
+/** The run loop's input, never sent to the page. */
+interface PushRunInput {
   /**
    * The same `toPush`, unadorned. The loop iterates this rather than the
    * described rows so that what gets added is the plan's own decision, not
@@ -685,8 +598,16 @@ interface PushPlan {
   raw: PushCandidate[];
   /** The skips, unadorned, so `alreadyHeld` can be recorded as terminal. */
   skippedRaw: Array<{ candidate: PushCandidate; reason: SkipReason }>;
-  /** tvdbIds that already have a stored row, so recording never rewrites one. */
-  priorIds: number[];
+  /**
+   * The stored rows, so recording never rewrites a terminal one and a retry
+   * counts from the stored `attempts`.
+   */
+  priors: Map<number, PushRow>;
+}
+
+interface PushPlan {
+  shown: ShownPushPlan;
+  run: PushRunInput;
 }
 
 /**
@@ -704,9 +625,7 @@ async function buildPushPlan(refs: SeasonRef[], now: Date, cap: number): Promise
     pushEnabled(),
   ]);
 
-  const observed = !!status?.ok && Array.isArray(status?.heldIds);
-  const held = new Set(status?.heldIds ?? []);
-  const excluded = new Set(status?.excludedIds ?? []);
+  const { observed, held, excluded } = snapshotView(status);
   const priors = new Map(a.pushes.map((p) => [p.tvdbId, p]));
 
   const candidates = a.items.map((i) => ({
@@ -734,15 +653,19 @@ async function buildPushPlan(refs: SeasonRef[], now: Date, cap: number): Promise
   const describeOne = (c: PushCandidate) =>
     describeProposed(a.items.find((i) => i.tvdbId === c.tvdbId) ?? { tvdbId: c.tvdbId, title: c.title }, a.entries);
   return {
-    enabled,
-    cap,
-    problems,
-    toPush: plan.toPush.map(describeOne),
-    deferred: plan.deferred.map(describeOne),
-    skipped: plan.skipped.map((s) => ({ ...describeOne(s.candidate), reason: s.reason })),
-    raw: plan.toPush,
-    skippedRaw: plan.skipped,
-    priorIds: [...priors.keys()],
+    shown: {
+      enabled,
+      cap,
+      problems,
+      toPush: plan.toPush.map(describeOne),
+      deferred: plan.deferred.map(describeOne),
+      skipped: plan.skipped.map((s) => ({ ...describeOne(s.candidate), reason: s.reason })),
+    },
+    run: {
+      raw: plan.toPush,
+      skippedRaw: plan.skipped,
+      priors,
+    },
   };
 }
 
@@ -759,7 +682,7 @@ function capFrom(raw: unknown): number {
  * bad id therefore shows up as a `lookupFailed` row after a real push rather
  * than here - which is why that status is retryable and visible on the page.
  */
-router.get('/push/preview', requireAuth, requireAdmin, async (req, res) => {
+router.get('/push/preview', async (req, res) => {
   const { season, year } = req.query as { season?: string; year?: string };
   const override = seasonOverride(season, year);
   if ('error' in override) {
@@ -767,10 +690,7 @@ router.get('/push/preview', requireAuth, requireAdmin, async (req, res) => {
   }
   try {
     const now = new Date();
-    const plan = await buildPushPlan(override.refs ?? seasonsForSonarr(now), now, capFrom(req.query.cap));
-    // The three internal fields are the run loop's input, not the page's.
-    const { raw, skippedRaw, priorIds, ...shown } = plan;
-    void raw; void skippedRaw; void priorIds;
+    const { shown } = await buildPushPlan(override.refs ?? seasonsForSonarr(now), now, capFrom(req.query.cap));
     return res.json(shown);
   } catch (err) {
     console.error('[sonarr] push preview failed', safeErrorText(err));
@@ -796,7 +716,7 @@ export interface PushRunResult {
   failed: number;
   deferred: number;
   results: Array<{ tvdbId: number; title: string; status: PushStatus; detail?: string }>;
-  plan: Omit<PushPlan, 'raw' | 'skippedRaw' | 'priorIds'>;
+  plan: ShownPushPlan;
 }
 
 /** When a scheduled push last actually ran. See `runScheduledPushIfDue`. */
@@ -804,13 +724,8 @@ const PUSH_RAN_KEY = 'sonarrPushRanAt';
 
 /** Stamp a scheduled push as having run. Never throws - a lost stamp costs one extra run. */
 async function recordPushRun(now: Date): Promise<void> {
-  const value = now.toISOString();
   try {
-    await prisma.appConfig.upsert({
-      where: { key: PUSH_RAN_KEY },
-      update: { value },
-      create: { key: PUSH_RAN_KEY, value },
-    });
+    await setAppConfig(PUSH_RAN_KEY, now.toISOString());
   } catch (err: any) {
     console.warn('[sonarr] could not record the push run:', err?.message ?? err);
   }
@@ -865,21 +780,20 @@ export async function runScheduledPushIfDue(): Promise<PushRunResult | { skipped
 export async function runScheduledPush(cap: number = DEFAULT_CAP): Promise<PushRunResult> {
   const now = new Date();
   const cfg = await getSonarrConfig();
-  const plan = await buildPushPlan(seasonsForSonarr(now), now, cap);
-  const { raw, skippedRaw, priorIds, ...shown } = plan;
+  const { shown, run } = await buildPushPlan(seasonsForSonarr(now), now, cap);
   const refuse = (reason: string): PushRunResult => ({
     ran: false,
     reason,
     pushed: 0,
     failed: 0,
-    deferred: plan.deferred.length,
+    deferred: shown.deferred.length,
     results: [],
     plan: shown,
   });
 
   // Paused is a normal answer, not an error: the page shows it as a state.
-  if (!plan.enabled) return refuse('paused');
-  if (plan.problems.length) return refuse(plan.problems.join('; '));
+  if (!shown.enabled) return refuse('paused');
+  if (shown.problems.length) return refuse(shown.problems.join('; '));
 
   const tags = await sonarrTags(cfg!);
   if (!tags) return refuse('could not read tags from Sonarr');
@@ -904,7 +818,7 @@ export async function runScheduledPush(cap: number = DEFAULT_CAP): Promise<PushR
   //
   // Deliberately after the gates above, so a paused or misconfigured run still
   // writes absolutely nothing.
-  for (const c of newlyHeldToRecord(plan.skippedRaw, new Set(plan.priorIds))) {
+  for (const c of newlyHeldToRecord(run.skippedRaw, new Set(run.priors.keys()))) {
     await recordPush({
       tvdbId: c.tvdbId,
       anilistId: c.anilistId,
@@ -918,14 +832,14 @@ export async function runScheduledPush(cap: number = DEFAULT_CAP): Promise<PushR
     });
   }
 
-  for (const { tvdbId, title, anilistId, monitor } of plan.raw) {
+  for (const { tvdbId, title, anilistId, monitor } of run.raw) {
       const base = {
         tvdbId,
         anilistId,
         title,
         sonarrSeriesId: null as number | null,
         pushedAt: null as Date | null,
-        attempts: 1,
+        attempts: nextAttempts(run.priors.get(tvdbId)),
         lastAttemptAt: now,
         lastError: null as string | null,
       };
@@ -979,7 +893,7 @@ export async function runScheduledPush(cap: number = DEFAULT_CAP): Promise<PushR
 
   if (pushed || failed) {
     console.log(
-      `[sonarr] push: ${pushed} added, ${failed} failed, ${plan.deferred.length} deferred by the cap of ${cap}`
+      `[sonarr] push: ${pushed} added, ${failed} failed, ${shown.deferred.length} deferred by the cap of ${cap}`
     );
   }
   return {
@@ -988,13 +902,13 @@ export async function runScheduledPush(cap: number = DEFAULT_CAP): Promise<PushR
     failed,
     // Never silently truncated: whatever the cap held back is reported here so
     // "nothing left" and "10 left, come back tomorrow" cannot look the same.
-    deferred: plan.deferred.length,
+    deferred: shown.deferred.length,
     results,
     plan: shown,
   };
 }
 
-router.post('/push', requireAuth, requireAdmin, async (req, res) => {
+router.post('/push', async (req, res) => {
   try {
     return res.json(await runScheduledPush(capFrom(req.body?.cap)));
   } catch (err) {
@@ -1012,7 +926,7 @@ router.post('/push', requireAuth, requireAdmin, async (req, res) => {
  * the same discipline as the Jellyfin availability path where `unknown` means
  * "couldn't ask" and never "not in the library".
  */
-router.get('/report', requireAuth, requireAdmin, async (req, res) => {
+router.get('/report', async (req, res) => {
   const { season, year } = req.query as { season?: string; year?: string };
   const override = seasonOverride(season, year);
   if ('error' in override) {
@@ -1021,11 +935,24 @@ router.get('/report', requireAuth, requireAdmin, async (req, res) => {
 
   try {
     const now = new Date();
-    const cfg = await getSonarrConfig();
-    const a = await assemble(override.refs ?? seasonsForSonarr(now), now);
-    const status = await readSnapshotStatus();
-    const published = await pushEnabled();
-    const library = await readLibraryAudit();
+    const refs = override.refs ?? seasonsForSonarr(now);
+    const [cfg, a, status, published, library, myListRows] = await Promise.all([
+      getSonarrConfig(),
+      assemble(refs, now),
+      readSnapshotStatus(),
+      pushEnabled(),
+      readLibraryAudit(),
+      // The admin's own list, so the page can narrow to exactly what their
+      // Randomize page shows - the comparison the 1:1 promise is about.
+      prisma.watchList.findMany({
+        where: {
+          userId: (req as AuthRequest).userId,
+          OR: refs.map((r) => ({ season: r.season, year: r.year })),
+        },
+        select: { mediaId: true },
+      }),
+    ]);
+    const myList = new Set(myListRows.map((r) => r.mediaId));
     // tvdbId -> the one English cell, from the last library check. Rows Sonarr
     // does not hold (or that no check has seen yet) get null and render blank.
     const englishBy = new Map<number, { label: string; ok: boolean }>();
@@ -1040,15 +967,10 @@ router.get('/report', requireAuth, requireAdmin, async (req, res) => {
     // It used to fetch `/api/v3/series` on every page load, which on this
     // deployment is 2,324 series and 14.7 s, so opening the page pulled the
     // whole library and then lost a race against its own 15 s client timeout.
-    // See `SnapshotStatus`.
-    const heldIds = new Set(status?.heldIds ?? []);
-    const excludedIds = new Set(status?.excludedIds ?? []);
-    const taggedIds = new Set(status?.taggedIds ?? []);
+    // See `SnapshotStatus`. The page renders the snapshot's age beside these so
+    // stale ids are never mistaken for live truth.
+    const { observed, held: heldIds, excluded: excludedIds, tagged: taggedIds } = snapshotView(status);
     const orphans = status?.orphans ?? [];
-    // "We have a trustworthy observation", NOT "Sonarr is up right now". The
-    // page renders the snapshot's age beside these so stale ids are never
-    // mistaken for live truth.
-    const observed = !!status?.ok && Array.isArray(status?.heldIds);
 
     const counts: Record<string, number> = {};
     for (const r of a.rejected) counts[r.reason] = (counts[r.reason] ?? 0) + 1;
@@ -1124,21 +1046,9 @@ router.get('/report', requireAuth, requireAdmin, async (req, res) => {
       console.warn('[sonarr] report: library verdicts unavailable -', jellyfinErrorInfo(err));
     }
     const filesBy = new Map<number, number>();
-    for (const s of [...(status?.ours ?? []), ...(status?.seasonHeld ?? [])]) filesBy.set(s.tvdbId, s.episodeFileCount);
+    for (const s of snapshotSeries(status)) filesBy.set(s.tvdbId, s.episodeFileCount);
     const inJellyfinBy = new Map<number, boolean>();
     for (const r of library.last?.rows ?? []) inJellyfinBy.set(r.tvdbId, r.jellyfinId != null);
-    // The admin's own list, so the page can narrow to exactly what their
-    // Randomize page shows - the comparison the 1:1 promise is about.
-    const myList = new Set(
-      (await prisma.watchList.findMany({
-        where: {
-          userId: (req as AuthRequest).userId,
-          OR: a.refs.map((r) => ({ season: r.season, year: r.year })),
-        },
-        select: { mediaId: true },
-      })).map((r) => r.mediaId)
-    );
-
     // An entry's push record - see `pushForEntry` for why the AniList id leads.
     const pushFor = (anilistId: number | null, tvdbId: number | null) => {
       const p = pushForEntry(a.pushes, anilistId, tvdbId, isOpenFailure);
@@ -1154,7 +1064,7 @@ router.get('/report', requireAuth, requireAdmin, async (req, res) => {
     }) => {
       const e = o.anilistId != null ? entryById.get(o.anilistId) : undefined;
       const av = o.anilistId != null ? avail.get(o.anilistId) : undefined;
-      const startMs = anilistMs(e?.startDate);
+      const startMs = anilistDateToMs(e?.startDate);
       const facts = o.anilistId != null
         ? identityFacts(o.anilistId, { titleOnly: av?.matchedBy === 'title', titleTier: av?.titleTier ?? null, startDateMs: startMs })
         : null;
@@ -1182,7 +1092,7 @@ router.get('/report', requireAuth, requireAdmin, async (req, res) => {
           english: english(o.tvdbId),
           unaired,
           startMs,
-          joinsMs: startMs != null ? startMs - DEFAULT_WITHIN_DAYS * DAY_MS : null,
+          joinsMs: startMs != null ? airWindowOpensMs(startMs) : null,
           skipReason: o.reason && !wanted ? skipReasonText(o.reason, o.parent) : null,
         }, identity),
         identity,
@@ -1353,17 +1263,12 @@ router.get('/report', requireAuth, requireAdmin, async (req, res) => {
  * disk, so it is its own explicit action rather than a side effect of saving
  * credentials.
  */
-router.put('/enabled', requireAuth, requireAdmin, async (req, res) => {
+router.put('/enabled', async (req, res) => {
   const enabled = req.body?.enabled;
   if (typeof enabled !== 'boolean') {
     return res.status(400).json({ error: 'enabled must be a boolean', code: 'BAD_REQUEST' });
   }
-  const value = enabled ? 'true' : 'false';
-  await prisma.appConfig.upsert({
-    where: { key: PUSH_KEY },
-    update: { value },
-    create: { key: PUSH_KEY, value },
-  });
+  await setAppConfig(PUSH_KEY, enabled ? 'true' : 'false');
   console.log(`[sonarr] pushing ${enabled ? 'ENABLED' : 'paused'}`);
   return res.json({ enabled });
 });
@@ -1377,7 +1282,7 @@ router.put('/enabled', requireAuth, requireAdmin, async (req, res) => {
  * in the stored audit within about five minutes. A snapshot written before the
  * snapshot recorded our series has no list to check, so one is taken first.
  */
-router.post('/library/check', requireAuth, requireAdmin, async (_req, res) => {
+router.post('/library/check', async (_req, res) => {
   try {
     const status = await readSnapshotStatus();
     if (!Array.isArray(status?.ours)) await runSonarrSnapshot();
@@ -1392,7 +1297,7 @@ router.post('/library/check', requireAuth, requireAdmin, async (_req, res) => {
 });
 
 /** Run the snapshot now, rather than waiting for the hourly timer. */
-router.post('/snapshot', requireAuth, requireAdmin, async (_req, res) => {
+router.post('/snapshot', async (_req, res) => {
   try {
     return res.json(await runSonarrSnapshot());
   } catch (err) {
@@ -1409,14 +1314,15 @@ router.post('/snapshot', requireAuth, requireAdmin, async (_req, res) => {
  * well. It is required when identity has nothing, because a list row without an
  * id is not a row.
  */
-router.post('/include', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+router.post('/include', async (req: AuthRequest, res) => {
   const { anilistId, tvdbId, note } = req.body ?? {};
   if (!Number.isInteger(anilistId) || anilistId <= 0) {
     return res.status(400).json({ error: 'anilistId is required', code: 'BAD_REQUEST' });
   }
+  const identity = sonarrIdentity(anilistId);
   let id = Number(tvdbId);
   if (!Number.isInteger(id) || id <= 0) {
-    id = Number(resolveIdentity(anilistId).tvdbId);
+    id = Number(identity.tvdbId);
   }
   if (!Number.isInteger(id) || id <= 0) {
     return res.status(400).json({
@@ -1429,8 +1335,7 @@ router.post('/include', requireAuth, requireAdmin, async (req: AuthRequest, res)
   // grade - 409 rather than 400 because the request is well-formed and the
   // conflict is with what we know, and it carries the grade so the UI can ask
   // a specific question instead of a generic "are you sure".
-  const identity = resolveIdentity(anilistId);
-  const unverified = identity.pending || identity.rejected || !isIdConfident(identity);
+  const unverified = isUnverified(identity);
   const acknowledge = req.body?.acknowledgeUnverified === true;
   if (unverified && !acknowledge) {
     return res.status(409).json({
@@ -1463,7 +1368,7 @@ router.post('/include', requireAuth, requireAdmin, async (req: AuthRequest, res)
   return res.json({ anilistId, tvdbId: id, acknowledgedUnverified: data.acknowledgedUnverified });
 });
 
-router.delete('/include/:anilistId', requireAuth, requireAdmin, async (req, res) => {
+router.delete('/include/:anilistId', async (req, res) => {
   const anilistId = Number(req.params.anilistId);
   if (!Number.isInteger(anilistId)) {
     return res.status(400).json({ error: 'Invalid anilistId', code: 'BAD_REQUEST' });
@@ -1473,7 +1378,7 @@ router.delete('/include/:anilistId', requireAuth, requireAdmin, async (req, res)
 });
 
 /** Admin: read config. The key itself is never sent back, only whether it is set. */
-router.get('/config', requireAuth, requireAdmin, async (_req, res) => {
+router.get('/config', async (_req, res) => {
   const cfg = await getSonarrConfig();
   const keyRow = await prisma.appConfig.findUnique({ where: { key: 'sonarrApiKey' } });
   res.json({
@@ -1497,7 +1402,7 @@ router.get('/config', requireAuth, requireAdmin, async (_req, res) => {
  * `/media/Anime` is rejected at add time, which is a long way from where the
  * typo was made.
  */
-router.get('/config/options', requireAuth, requireAdmin, async (_req, res) => {
+router.get('/config/options', async (_req, res) => {
   const cfg = await getSonarrConfig();
   if (!cfg) return res.json({ ok: false, error: 'Sonarr is not configured' });
   const [folders, profiles, tags] = await Promise.all([
@@ -1520,38 +1425,35 @@ router.get('/config/options', requireAuth, requireAdmin, async (_req, res) => {
   });
 });
 
-router.put('/config', requireAuth, requireAdmin, async (req, res) => {
+router.put('/config', async (req, res) => {
   const { url, apiKey, tags, markerTag, rootFolderPath, qualityProfileId, seriesType, seasonFolder } =
     req.body ?? {};
-  const write = async (key: string, value: string) => {
-    await prisma.appConfig.upsert({ where: { key }, update: { value }, create: { key, value } });
-  };
   // An empty key or URL means "keep what is stored": Save on a blank form once
   // replaced a working Jellyfin address with a placeholder, and this is the same
   // form. The same reasoning covers the rest - a field the form did not send is
   // not a field the admin cleared.
-  if (typeof url === 'string' && url.trim()) await write('sonarrUrl', url.trim().replace(/\/+$/, ''));
-  if (typeof apiKey === 'string' && apiKey.trim()) await write('sonarrApiKey', apiKey.trim());
+  if (typeof url === 'string' && url.trim()) await setAppConfig('sonarrUrl', url.trim().replace(/\/+$/, ''));
+  if (typeof apiKey === 'string' && apiKey.trim()) await setAppConfig('sonarrApiKey', apiKey.trim());
   if (typeof markerTag === 'string' && markerTag.trim()) {
-    await write('sonarrMarkerTag', markerTag.trim());
+    await setAppConfig('sonarrMarkerTag', markerTag.trim());
   }
   // The marker is forced in on save as well as on read, so a hand-edited config
   // cannot leave us adding series that carry no record of being ours.
   const marker = (typeof markerTag === 'string' && markerTag.trim()) || (await getSonarrConfig())?.markerTag || MARKER_TAG_DEFAULT;
   if (typeof tags === 'string' && tags.trim()) {
-    await write('sonarrTags', withMarker(parseTagList(tags), marker).join(','));
+    await setAppConfig('sonarrTags', withMarker(parseTagList(tags), marker).join(','));
   } else if (Array.isArray(tags) && tags.length) {
     const list = tags.map(String).map((t) => t.trim()).filter(Boolean);
-    await write('sonarrTags', withMarker(list, marker).join(','));
+    await setAppConfig('sonarrTags', withMarker(list, marker).join(','));
   }
   if (typeof rootFolderPath === 'string' && rootFolderPath.trim()) {
-    await write('sonarrRootFolder', rootFolderPath.trim().replace(/\/+$/, ''));
+    await setAppConfig('sonarrRootFolder', rootFolderPath.trim().replace(/\/+$/, ''));
   }
   if (Number.isInteger(qualityProfileId) && qualityProfileId > 0) {
-    await write('sonarrQualityProfileId', String(qualityProfileId));
+    await setAppConfig('sonarrQualityProfileId', String(qualityProfileId));
   }
-  if (seriesType === 'standard' || seriesType === 'anime') await write('sonarrSeriesType', seriesType);
-  if (typeof seasonFolder === 'boolean') await write('sonarrSeasonFolder', String(seasonFolder));
+  if (seriesType === 'standard' || seriesType === 'anime') await setAppConfig('sonarrSeriesType', seriesType);
+  if (typeof seasonFolder === 'boolean') await setAppConfig('sonarrSeasonFolder', String(seasonFolder));
   clearSonarrConfigCache();
   return res.json({ ok: true });
 });
@@ -1562,23 +1464,13 @@ router.put('/config', requireAuth, requireAdmin, async (req, res) => {
  * Hits authenticated `/system/status`, so green means the key is accepted - not
  * merely that something answered on the port.
  */
-router.post('/config/test', requireAuth, requireAdmin, async (req, res) => {
+router.post('/config/test', async (req, res) => {
   const { url, apiKey } = req.body ?? {};
   const stored = await getSonarrConfig();
-  const cfg: SonarrConfig | null =
+  // `testSonarr` reads only the URL and key, so an unsaved pair is tested as-is.
+  const cfg =
     typeof url === 'string' && url.trim() && typeof apiKey === 'string' && apiKey.trim()
-      ? {
-          ...(stored ?? {
-            tags: TAGS_DEFAULT,
-            markerTag: MARKER_TAG_DEFAULT,
-            rootFolderPath: '',
-            qualityProfileId: 0,
-            seriesType: 'standard',
-            seasonFolder: true,
-          }),
-          url: url.trim().replace(/\/+$/, ''),
-          apiKey: apiKey.trim(),
-        }
+      ? { url: url.trim().replace(/\/+$/, ''), apiKey: apiKey.trim() }
       : stored;
   if (!cfg) {
     return res.json({ ok: false, error: 'Sonarr is not configured' });

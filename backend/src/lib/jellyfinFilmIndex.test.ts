@@ -51,3 +51,45 @@ test('a failed refresh degrades to an empty index, never a throw', async () => {
   const out = await getFilmIndex(api);
   assert.deepEqual(out, {}, 'no copy at all just means films report as not held');
 });
+
+test('a saved copy younger than the TTL answers without asking Jellyfin', async () => {
+  // Every restart used to re-list the whole film library (~6,600 items, a
+  // 120 s timeout) because the saved copy carried no age. Dev reloads, deploys
+  // and the mutation audit's two restarts per row all paid it.
+  let fetches = 0;
+  const saved = (ageMs: number) => async () =>
+    JSON.stringify({ at: Date.now() - ageMs, byTmdb: { '4': { itemId: 'd', title: 'D' } } });
+  const fetch = async () => { fetches++; return { '5': { itemId: 'e', title: 'E' } }; };
+
+  __setFilmIndexForTest({ fetch, load: saved(60 * 60 * 1000), save: async () => {} });
+  assert.equal((await getFilmIndex(api))['4']?.itemId, 'd');
+  assert.equal(fetches, 0, 'a film index saved an hour ago was refetched on restart');
+
+  __setFilmIndexForTest({ fetch, load: saved(7 * 60 * 60 * 1000), save: async () => {} });
+  assert.equal((await getFilmIndex(api))['4']?.itemId, 'd', 'an expired copy still answers first');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fetches, 1, 'a film index saved seven hours ago was not refreshed');
+
+  fetches = 0;
+  __setFilmIndexForTest({
+    fetch, load: async () => JSON.stringify({ '6': { itemId: 'f', title: 'F' } }), save: async () => {},
+  });
+  assert.equal((await getFilmIndex(api))['6']?.itemId, 'f', 'a copy saved before it carried a time still answers');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fetches, 1, 'a copy with no saved time was treated as fresh');
+});
+
+test('the film list is asked for as the playback account', async () => {
+  // Listed without a user, Jellyfin returned ten films as their collection
+  // folders (BoxSet) instead of the films, so those films were never in the
+  // index (measured 2026-12-06: 6,821 vs 6,831 with a TMDB id). The series
+  // listing had the same gap and hid 17 shows.
+  const asked: Array<string | undefined> = [];
+  __setFilmIndexForTest({
+    fetch: async (_api: any, userId?: string) => { asked.push(userId); return {}; },
+    load: async () => null,
+    save: async () => {},
+  });
+  await getFilmIndex(api, 'playback-user');
+  assert.deepEqual(asked, ['playback-user'], 'the film list was fetched without the playback account');
+});

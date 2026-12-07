@@ -1,14 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  selectForSonarr,
   selectForSonarrDetailed,
   seasonsForSonarr,
   isFirstSeason,
   isWithinAirWindow,
+  airWindowOpensMs,
   usableTvdbId,
+  isUnverified,
   listRequests,
   DEFAULT_WITHIN_DAYS,
+  type SelectOptions,
   type SonarrCandidate,
   type SonarrIdentity,
 } from './sonarrSelect';
@@ -18,6 +20,16 @@ import {
 // the audit row grade the wrong failure.
 
 const NOW = new Date('2026-08-06T00:00:00Z');
+
+/** Just the candidates, for the tests that do not care why the rest were dropped. */
+function selectForSonarr(
+  shows: unknown[],
+  resolve: (anilistId: number) => SonarrIdentity,
+  now: Date,
+  opts?: SelectOptions
+) {
+  return selectForSonarrDetailed(shows, resolve, now, opts).items;
+}
 
 function entry(over: Partial<SonarrCandidate> & { id: number }): SonarrCandidate {
   return {
@@ -188,6 +200,31 @@ test('the air window has no lower bound - a show already airing stays in', () =>
     true,
     'widening withinDays must pull the same entry in'
   );
+});
+
+test('the day an entry joins the list is the first day the air window holds', () => {
+  // The report's "Joins the list Oct 3" is this number; if it drifted from
+  // isWithinAirWindow the page would promise a day the selection disagrees with.
+  const start = Date.UTC(2026, 9, 3);
+  const opens = airWindowOpensMs(start);
+  const premiere = entry({ id: 1, status: 'NOT_YET_RELEASED', startDate: { year: 2026, month: 10, day: 3 } });
+  assert.equal(isWithinAirWindow(premiere, new Date(opens)), true, 'the window must hold on the day it opens');
+  assert.equal(isWithinAirWindow(premiere, new Date(opens - 1)), false, 'the window must not hold before it opens');
+  assert.equal(
+    airWindowOpensMs(start, 60),
+    start - 60 * 86_400_000,
+    'a wider window must open earlier by exactly the extra days'
+  );
+  assert.equal(airWindowOpensMs(start), airWindowOpensMs(start, DEFAULT_WITHIN_DAYS), 'the default is DEFAULT_WITHIN_DAYS');
+});
+
+test('isUnverified: pending, rejected or not confident needs an acknowledgement; no identity does not', () => {
+  const clean: SonarrIdentity = { tvdbId: '100', pending: false, rejected: false, confident: true };
+  assert.equal(isUnverified(clean), false, 'a confident identity needs no acknowledgement');
+  assert.equal(isUnverified({ ...clean, pending: true }), true, 'a pending identity is unverified');
+  assert.equal(isUnverified({ ...clean, rejected: true }), true, 'a rejected identity is unverified');
+  assert.equal(isUnverified({ ...clean, confident: false }), true, 'a not-confident identity is unverified');
+  assert.equal(isUnverified(null), false, 'no identity at all has nothing to acknowledge');
 });
 
 test('status is authoritative when present, and an undated future entry is excluded', () => {

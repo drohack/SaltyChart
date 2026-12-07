@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   verdictFor,
   pickCandidate,
-  premiereDelta,
   premiereOf,
   baseTitles,
   parseSweepStatus,
@@ -28,7 +27,7 @@ import {
 } from './remoteIdentity';
 import { __setSkyhookFetchForTest, __clearSkyhookCachesForTest } from './skyhookIdentity';
 import { __setMapsForTest } from './anilistTvdbMap';
-import { closestDatedEpisode, AIR_DATE_TOLERANCE_MS, anilistDateToMs } from './episodeMatch';
+import { closestDatedEpisode, AIR_DATE_TOLERANCE_MS, anilistDateToMs, premiereDelta } from './episodeMatch';
 
 const DAY = 24 * 60 * 60 * 1000;
 

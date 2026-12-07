@@ -40,9 +40,9 @@ export interface Mailer {
    * not "can we actually send" - a dead host, a revoked App Password and a
    * working server all look identical to it. The status page needs the real
    * answer, because the alerting channel is the one thing that cannot report
-   * its own failure by email. Optional: a substituted mailer need not have it.
+   * its own failure by email.
    */
-  verify?(): Promise<void>;
+  verify(): Promise<void>;
 }
 
 export class SmtpNotConfiguredError extends Error {
@@ -129,22 +129,6 @@ export function smtpMailer(): Mailer {
         subject: mail.subject,
         text: mail.text,
       });
-    },
-  };
-}
-
-/** A capturing mailer for tests. Never reaches the network. */
-export function captureMailer(): Mailer & { sent: OutboundMail[] } {
-  const sent: OutboundMail[] = [];
-  return {
-    sent,
-    configured: () => true,
-    describe: () => 'capture (test)',
-    async verify() {
-      /* a capturing mailer is always reachable - there is no network */
-    },
-    async send(mail) {
-      sent.push(mail);
     },
   };
 }

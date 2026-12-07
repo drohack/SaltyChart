@@ -11,6 +11,8 @@
  * without a mailer and a mutation row can watch each one fail.
  */
 import prisma from '../db';
+import { setAppConfig } from './appConfig';
+import { looksLikeEmail } from './authCodes';
 
 export const ALERT_SETTINGS_KEY = 'alertSettings';
 
@@ -155,9 +157,12 @@ interface WallClock { minute: number; hour: number; dom: number; month: number; 
 
 const WEEKDAY: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
-/** A formatter per zone; building one costs far more than using it. */
+/**
+ * A formatter per zone; building one costs far more than using it. Throws a
+ * RangeError for a zone this runtime does not know, and caches only good ones.
+ */
 const formatters = new Map<string, Intl.DateTimeFormat>();
-function wallClock(at: Date, timeZone: string): WallClock {
+function getFormatter(timeZone: string): Intl.DateTimeFormat {
   let fmt = formatters.get(timeZone);
   if (!fmt) {
     fmt = new Intl.DateTimeFormat('en-US', {
@@ -166,6 +171,11 @@ function wallClock(at: Date, timeZone: string): WallClock {
     });
     formatters.set(timeZone, fmt);
   }
+  return fmt;
+}
+
+function wallClock(at: Date, timeZone: string): WallClock {
+  const fmt = getFormatter(timeZone);
   const p: Record<string, string> = {};
   for (const { type, value } of fmt.formatToParts(at)) p[type] = value;
   return { minute: +p.minute, hour: +p.hour, dom: +p.day, month: +p.month, dow: WEEKDAY[p.weekday] ?? -1 };
@@ -187,7 +197,7 @@ function cronFires(c: CronSpec, w: WallClock): boolean {
 /** Is `timeZone` a zone this runtime can actually format in? */
 export function isValidTimeZone(timeZone: string): boolean {
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone });
+    getFormatter(timeZone);
     return true;
   } catch {
     return false;
@@ -268,9 +278,10 @@ export function alertsEnabledFor(
   /**
    * Required on purpose. The gate itself is pure and unit-tested, but the thing
    * that can silently go wrong is a CALLER forgetting which kind it is asking
-   * about - and `announce()` is not exported, so no test can watch that. With
-   * no default, omitting it is a compile error instead of a quiet reversion to
-   * mailing every recovery.
+   * about - and upstreamHealth's `announce()`, which passes it through
+   * `alertAdmins`' `service.kind`, is not exported, so no test can watch that.
+   * With no default, omitting it is a compile error instead of a quiet
+   * reversion to mailing every recovery.
    */
   kind: 'down' | 'recovered',
 ): boolean {
@@ -291,9 +302,14 @@ export function alertsEnabledFor(
  * send you two copies of everything. Pure - the admin list is passed in.
  */
 export function resolveRecipients(settings: AlertSettings, adminEmails: string[]): string[] {
+  return dedupeAddresses([...adminEmails, ...settings.extraRecipients]);
+}
+
+/** Trimmed, blanks dropped, first spelling kept of each case-insensitive duplicate. */
+function dedupeAddresses(list: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const addr of [...adminEmails, ...settings.extraRecipients]) {
+  for (const addr of list) {
     const trimmed = (addr ?? '').trim();
     if (!trimmed) continue;
     const key = trimmed.toLowerCase();
@@ -304,13 +320,21 @@ export function resolveRecipients(settings: AlertSettings, adminEmails: string[]
   return out;
 }
 
-/** A plausible address. Deliberately loose - the mail server is the real judge. */
-export function looksLikeEmail(value: string): boolean {
+/** The entries of a per-service map whose value is `keep`, bounded in count and key length. */
+function keepOnly(raw: unknown, keep: boolean): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, MAX_SERVICE_KEYS)) {
+      if (v === keep) out[String(k).slice(0, 64)] = keep;
+    }
+  }
+  return out;
+}
+
+/** The account email check (authCodes), plus the length a mail path allows. */
+function isRecipient(value: string): boolean {
   const v = value.trim();
-  if (!v || v.length > MAX_ADDRESS_LEN) return false;
-  if (/\s/.test(v)) return false;
-  const at = v.indexOf('@');
-  return at > 0 && at === v.lastIndexOf('@') && at < v.length - 1 && v.includes('.', at);
+  return v.length <= MAX_ADDRESS_LEN && looksLikeEmail(v);
 }
 
 /**
@@ -321,41 +345,19 @@ export function looksLikeEmail(value: string): boolean {
 export function sanitizeSettings(raw: unknown): AlertSettings {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
 
-  const perService: Record<string, boolean> = {};
-  const rawPer = src.perService;
-  if (rawPer && typeof rawPer === 'object') {
-    for (const [k, v] of Object.entries(rawPer as Record<string, unknown>).slice(0, MAX_SERVICE_KEYS)) {
-      // Only `false` is worth storing; `true` is the default and writing it
-      // would pin today's answer over tomorrow's default.
-      if (v === false) perService[String(k).slice(0, 64)] = false;
-    }
-  }
+  // Only `false` is worth storing; `true` is the default and writing it
+  // would pin today's answer over tomorrow's default.
+  const perService = keepOnly(src.perService, false);
+  // Mirror of the `perService` rule, inverted: only `true` is worth
+  // storing, because the default here is off.
+  const perServiceRecovery = keepOnly(src.perServiceRecovery, true);
 
-  const perServiceRecovery: Record<string, boolean> = {};
-  const rawRecovery = src.perServiceRecovery;
-  if (rawRecovery && typeof rawRecovery === 'object') {
-    for (const [k, v] of Object.entries(rawRecovery as Record<string, unknown>).slice(0, MAX_SERVICE_KEYS)) {
-      // Mirror of the `perService` rule, inverted: only `true` is worth
-      // storing, because the default here is off.
-      if (v === true) perServiceRecovery[String(k).slice(0, 64)] = true;
-    }
-  }
-
-  const extras: string[] = [];
+  // The cap counts valid, unique addresses.
   const rawExtras = src.extraRecipients;
-  if (Array.isArray(rawExtras)) {
-    const seen = new Set<string>();
-    for (const e of rawExtras) {
-      if (extras.length >= MAX_EXTRA_RECIPIENTS) break;
-      if (typeof e !== 'string') continue;
-      const v = e.trim();
-      if (!looksLikeEmail(v)) continue;
-      const key = v.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      extras.push(v);
-    }
-  }
+  const extras = Array.isArray(rawExtras)
+    ? dedupeAddresses(rawExtras.filter((e): e is string => typeof e === 'string' && isRecipient(e)))
+        .slice(0, MAX_EXTRA_RECIPIENTS)
+    : [];
 
   return {
     masterEnabled: src.masterEnabled !== false,
@@ -381,10 +383,5 @@ export async function readAlertSettings(): Promise<AlertSettings> {
 }
 
 export async function writeAlertSettings(settings: AlertSettings): Promise<void> {
-  const value = JSON.stringify(settings);
-  await prisma.appConfig.upsert({
-    where: { key: ALERT_SETTINGS_KEY },
-    update: { value },
-    create: { key: ALERT_SETTINGS_KEY, value },
-  });
+  await setAppConfig(ALERT_SETTINGS_KEY, JSON.stringify(settings));
 }

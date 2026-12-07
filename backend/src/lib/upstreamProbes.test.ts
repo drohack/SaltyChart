@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PROBES, missingProbes, orphanProbes, parseFetchedAt, probeDue } from './upstreamProbes';
+import { PROBES, parseFetchedAt, probeDue } from './upstreamProbes';
+import { __setSkyhookFetchForTest } from './skyhookIdentity';
 import {
   CONFIRM_RETRY_MS,
   EMPTY_RECORD,
@@ -15,6 +16,17 @@ const DAY = 24 * 60 * 60 * 1000;
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const rec = (over: Partial<UpstreamRecord> = {}): UpstreamRecord => ({ ...EMPTY_RECORD, ...over });
 const skyhook = () => upstreamById('skyhook') as UpstreamSpec;
+
+/** Every service that declares a probe interval must have one implemented. */
+function missingProbes(): string[] {
+  return UPSTREAMS.filter((u) => !u.passiveOnly && !PROBES[u.id]).map((u) => u.id);
+}
+
+/** Probes defined for services that are not in the registry at all. */
+function orphanProbes(): string[] {
+  const ids = new Set(UPSTREAMS.map((u) => u.id));
+  return Object.keys(PROBES).filter((id) => !ids.has(id));
+}
 
 test('a healthy third-party API is probed once a day, not more', () => {
   // An API changes on a release cadence - weeks or months - so probing hourly
@@ -119,4 +131,31 @@ test('the id-map timestamp is read as epoch milliseconds, not only as ISO', () =
   assert.equal(parseFetchedAt('   '), null);
   assert.equal(parseFetchedAt('not-a-date'), null);
   assert.equal(parseFetchedAt('0'), null, 'epoch zero is not a real fetch');
+});
+
+test('the skyhook probe asks skyhook itself, once per check, and keeps the status', async () => {
+  // The client records every request it makes, and the probe loop records the
+  // probe's result: going through the recording client counted each failed
+  // check twice and the loop's record, carrying no status, wiped the 403. And
+  // the search cache answered a forced check from a 12-hour-old success.
+  const calls: Array<{ url: string; opts: unknown }> = [];
+  __setSkyhookFetchForTest(async (url: string, opts?: unknown) => {
+    calls.push({ url, opts });
+    throw Object.assign(new Error('Request failed with status code 403'), { response: { status: 403 } });
+  });
+  try {
+    const first = await PROBES.skyhook();
+    const second = await PROBES.skyhook();
+    assert.equal(first.ok, false);
+    assert.equal(first.status, 403, 'the probe lost the HTTP status of a refused skyhook request');
+    assert.equal(calls.length, 2, 'a second check was answered without asking skyhook');
+    assert.deepEqual(calls[0].opts, { record: false },
+      'the probe asked skyhook through the recording client, so each check is recorded twice');
+    assert.ok(second.ok === false);
+
+    __setSkyhookFetchForTest(async () => [{ tvdbId: 424536, title: 'Frieren' }]);
+    assert.deepEqual(await PROBES.skyhook(), { ok: true });
+  } finally {
+    __setSkyhookFetchForTest(null);
+  }
 });

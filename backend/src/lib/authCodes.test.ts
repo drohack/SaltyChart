@@ -268,7 +268,7 @@ test('codes older than an hour stop counting', () => {
 // ---------------------------------------------------------------------------
 
 test('a masked address identifies the inbox without giving it away', () => {
-  assert.equal(maskEmail('grayson@example.com'), 'g*****n@example.com');
+  assert.equal(maskEmail('someone@example.com'), 's*****e@example.com');
   assert.equal(
     maskEmail('ab@example.com'),
     '**@example.com',
@@ -278,7 +278,7 @@ test('a masked address identifies the inbox without giving it away', () => {
 });
 
 test('obvious non-addresses are rejected before a code is sent', () => {
-  for (const good of ['a@b.co', 'grayson.malinowski@waterfield.com']) {
+  for (const good of ['a@b.co', 'first.last@example.com']) {
     assert.ok(looksLikeEmail(good), `${good} was rejected but is a usable address`);
   }
   for (const bad of ['', 'nonsense', 'a@b', 'a b@c.com', 'two@at@signs.com']) {

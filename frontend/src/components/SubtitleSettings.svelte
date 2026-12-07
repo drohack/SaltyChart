@@ -1,21 +1,15 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
   import { options, DEFAULT_SUBTITLE_PREFS, type SubtitlePrefs } from '../stores/options';
+  import { hexToRgb, textBorderStyle } from '../lib/subtitleStyle';
 
   const dispatch = createEventDispatcher();
 
-  export let videoId: string | null = null;
   export let subtitlesVisible: boolean = true;
 
+  /** The player owns this video's subtitle state and its saved dismissal. */
   function toggleVideoSubtitles(visible: boolean) {
     dispatch('toggleVideo', { visible });
-    if (videoId) {
-      fetch(`/api/translate/dismiss?videoId=${videoId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ disabled: !visible }),
-      }).catch(() => {});
-    }
   }
 
   const FONTS = [
@@ -28,31 +22,14 @@
     'Comic Sans MS',
   ];
 
-  function hexToRgb(hex: string): string {
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    return `${r}, ${g}, ${b}`;
-  }
-
-  function textBorderStyle(border: string): string {
-    if (border === 'light') return 'text-shadow: 1px 1px 1px rgba(0,0,0,0.5), -1px -1px 1px rgba(0,0,0,0.5);';
-    if (border === 'medium') return 'text-shadow: 1px 1px 2px rgba(0,0,0,0.8), -1px -1px 2px rgba(0,0,0,0.8), 0 0 4px rgba(0,0,0,0.5);';
-    if (border === 'heavy') return 'text-shadow: 2px 2px 4px #000, -2px -2px 4px #000, 0 0 6px rgba(0,0,0,0.9);';
-    if (border === 'drop-shadow') return 'text-shadow: 3px 3px 4px rgba(0,0,0,0.9);';
-    if (border === 'glow') return 'text-shadow: 0 0 6px rgba(255,255,255,0.8), 0 0 12px rgba(255,255,255,0.4);';
-    return '';
-  }
-
+  // One store write per change: every write runs the options subscribers (the
+  // localStorage mirror, the debounced account save).
   function update(field: keyof SubtitlePrefs, value: any) {
-    $options.subtitlePrefs = { ...$options.subtitlePrefs, [field]: value };
-    // Trigger reactivity on the parent store
-    $options = $options;
+    options.update((o) => ({ ...o, subtitlePrefs: { ...o.subtitlePrefs, [field]: value } }));
   }
 
   function restoreDefaults() {
-    $options.subtitlePrefs = { ...DEFAULT_SUBTITLE_PREFS };
-    $options = $options;
+    options.update((o) => ({ ...o, subtitlePrefs: { ...DEFAULT_SUBTITLE_PREFS } }));
   }
 
   function close() {

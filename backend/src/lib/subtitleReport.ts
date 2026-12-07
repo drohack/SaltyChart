@@ -40,6 +40,15 @@ export const MODEL_RANK: Record<string, number> = {
 export const CHAMPION = 'large-v3-split';
 
 /**
+ * Models a live-path (`small`) cache write may overwrite: everything ranked at
+ * or below `small`. Derived from the ladder rather than listed, so a model added
+ * to it cannot be silently clobbered or left un-upgradable by that SQL.
+ * `batch_translate.py` derives its own the same way from the Python ladder.
+ */
+export const OVERWRITABLE_MODELS: readonly string[] = Object.keys(MODEL_RANK)
+  .filter((m) => MODEL_RANK[m] <= MODEL_RANK.small);
+
+/**
  * Rank of a model name, with **0 for anything unrecognised**.
  *
  * Deliberately not `NaN` or `undefined`: every comparison against NaN is false,
@@ -55,6 +64,15 @@ export function modelRank(name: string | null | undefined): number {
 /** Would the next champion run redo this? */
 export function isBelowChampion(name: string | null | undefined): boolean {
   return modelRank(name) < MODEL_RANK[CHAMPION];
+}
+
+/**
+ * Does this row hold a non-empty stored translation? One definition for the
+ * `translated` state and both "below champion" counts (per season and overall),
+ * which must agree.
+ */
+export function hasSegments(row: Pick<SubtitleRow, 'segmentCount'> | null | undefined): boolean {
+  return row?.segmentCount != null && row.segmentCount > 0;
 }
 
 /**
@@ -171,7 +189,7 @@ export function rowState(row: SubtitleRow | null | undefined): SubtitleState {
   if (row.subtitlesDisabled) return 'ourSubsOff';
   if (row.hasBurnedInSubs) return 'burnedIn';
   if (row.hasEnglishSubs) return 'youtubeCc';
-  if (row.segmentCount !== null && row.segmentCount > 0) return 'translated';
+  if (hasSegments(row)) return 'translated';
   if (row.hasEnglishSubs === null || row.hasEnglishSubs === undefined) return 'never';
   return 'checkedNoSubs';
 }
@@ -243,8 +261,7 @@ export function buildSubtitleReport(
       // hasEnglishSubs - so a `youtubeCc` row holding an old `medium` translation
       // is still a re-do candidate. Gating this on `state === 'translated'` made
       // the per-season totals disagree with the overall figure.
-      const hasSegments = cache?.segmentCount != null && cache.segmentCount > 0;
-      const below = hasSegments && isBelowChampion(cache?.modelName);
+      const below = hasSegments(cache) && isBelowChampion(cache?.modelName);
       if (below) belowChampion++;
 
       seasonRows.push({

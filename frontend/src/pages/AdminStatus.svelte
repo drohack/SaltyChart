@@ -21,6 +21,8 @@
   import AdminShell from '../components/AdminShell.svelte';
   import { authToken } from '../stores/auth';
   import { ApiError, QUICK, apiFetch, apiJson } from '../lib/remote';
+  import { ago as agoText } from '../lib/time';
+  import { sendTestEmail } from '../lib/testEmail';
 
   type State = 'ok' | 'failing' | 'down' | 'unknown' | 'notConfigured';
 
@@ -232,12 +234,8 @@
     testing = true;
     testResult = null;
     try {
-      const res = await apiFetch('/api/admin/users/test-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...auth },
-        body: JSON.stringify({}),
-      }, { timeoutMs: 30_000, retries: 0, label: 'status-test-email' });
-      testResult = await res.json();
+      testResult = (await sendTestEmail($authToken, 'status-test-email'))
+        ?? { ok: false, error: "Couldn't reach the backend to send a test." };
     } catch {
       testResult = { ok: false, error: "Couldn't reach the backend to send a test." };
     } finally {
@@ -266,14 +264,9 @@
 
   function ago(iso: string | null): string {
     if (!iso) return 'never';
-    const ms = Date.now() - Date.parse(iso);
-    if (!Number.isFinite(ms)) return 'unknown';
-    const mins = Math.round(ms / 60000);
-    if (mins < 1) return 'just now';
-    if (mins < 60) return `${mins} min ago`;
-    const hrs = Math.round(mins / 60);
-    if (hrs < 48) return `${hrs}h ago`;
-    return `${Math.round(hrs / 24)}d ago`;
+    const at = Date.parse(iso);
+    if (!Number.isFinite(at)) return 'unknown';
+    return agoText(at, 'compact');
   }
 
   // Actionable rows first, then the ones that need a human eye, then the quiet

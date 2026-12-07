@@ -23,11 +23,11 @@ const { PrismaClient } = require('@prisma/client') as { PrismaClient: typeof Pri
 const prisma = new PrismaClient({
   datasources: {
     db: {
-      url: process.env.DATABASE_URL ?? 'file:/app/prisma/data.db'
+      url: process.env.DATABASE_URL
     }
   }
 });
 
-console.info('[DB] Using SQLite file', (process.env.DATABASE_URL ?? 'file:/app/prisma/data.db'));
+console.info('[DB] Using SQLite file', process.env.DATABASE_URL);
 
 export default prisma;

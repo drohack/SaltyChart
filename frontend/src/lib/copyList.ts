@@ -25,10 +25,15 @@ export interface CopiedList {
    * excluded accounts too, so their checkbox stays on screen to tick again.
    */
   bonus: { user: string; mediaIds: number[] }[];
+  /** How many of `items` come from the main account; the rest are bonus shows. */
+  fromMain: number;
 }
 
-/** Most shows first; a tie goes to the name, so the order is stable. */
-function byCount(a: AccountList, b: AccountList): number {
+/**
+ * Most shows first; a tie goes to the name, so the order is stable. The copy
+ * panel lists accounts in this order, so `defaultMain` is always its top row.
+ */
+export function byCount(a: AccountList, b: AccountList): number {
   return b.entries.length - a.entries.length || a.user.localeCompare(b.user);
 }
 
@@ -57,6 +62,7 @@ export function buildCopiedList(
     seen.add(e.mediaId);
     items.push({ mediaId: e.mediaId, customName: e.customName ?? null });
   }
+  const fromMain = items.length;
 
   const bonus: CopiedList['bonus'] = [];
   for (const list of lists.filter((l) => l.user !== mainUser).sort(byCount)) {
@@ -72,5 +78,5 @@ export function buildCopiedList(
       items.push({ mediaId: id, customName: null });
     }
   }
-  return { items, bonus };
+  return { items, bonus, fromMain };
 }

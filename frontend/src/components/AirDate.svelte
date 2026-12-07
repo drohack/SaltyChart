@@ -10,6 +10,8 @@
    * Partial AniList dates read as the earliest day they could mean, the same
    * rule `isUnaired` (backend lib/entryStatus.ts) uses everywhere else.
    */
+  import { anilistDateToMs } from '../lib/entryStatus';
+
   export let date: { year?: number | null; month?: number | null; day?: number | null } | null | undefined;
   /** AniList status, authoritative over the date when present. */
   export let status: string | null | undefined = null;
@@ -17,7 +19,7 @@
   const DAY = 86_400_000;
   const SOON_DAYS = 14;
 
-  $: ms = date?.year ? Date.UTC(date.year, (date.month ?? 1) - 1, date.day ?? 1) : null;
+  $: ms = anilistDateToMs(date);
   $: unaired = status ? status === 'NOT_YET_RELEASED' : ms != null && ms > Date.now();
   $: days = ms != null ? Math.ceil((ms - Date.now()) / DAY) : null;
   $: label = ms == null

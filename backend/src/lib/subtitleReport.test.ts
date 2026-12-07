@@ -5,8 +5,10 @@ import {
   rowState,
   isBelowChampion,
   modelRank,
+  hasSegments,
   CHAMPION,
   MODEL_RANK,
+  OVERWRITABLE_MODELS,
   type SeasonInput,
   type SeasonEntry,
   type SubtitleRow,
@@ -310,5 +312,20 @@ test('a title falls back through romaji to native rather than rendering blank', 
     report.rows.map((r) => r.title),
     ['Native Only', 'Romaji Only'],
     'romaji is preferred over native, and neither renders as an empty cell'
+  );
+});
+
+test('hasSegments: only a non-empty stored translation counts', () => {
+  assert.equal(hasSegments(null), false, 'no row has no segments');
+  assert.equal(hasSegments(cached()), false, 'a row with no segments column has no segments');
+  assert.equal(hasSegments(cached({ segmentCount: 0 })), false, 'an empty stored translation is not a translation');
+  assert.equal(hasSegments(cached({ segmentCount: 3 })), true, 'a stored translation with segments counts');
+});
+
+test('OVERWRITABLE_MODELS is everything ranked at or below small', () => {
+  assert.deepEqual(
+    [...OVERWRITABLE_MODELS],
+    ['tiny', 'base', 'small'],
+    'a live-path write may replace tiny/base/small and nothing ranked above them'
   );
 });

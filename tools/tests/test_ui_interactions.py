@@ -1,5 +1,5 @@
 """
-Pre-deploy smoke test: frontend UI interactions - 59 flows.
+Pre-deploy smoke test: frontend UI interactions - 61 flows.
 
 Beyond `test_frontend_smoke.py` (which only checks pages render), this tests
 that clicking buttons triggers the right behavior - and that every failure
@@ -242,7 +242,7 @@ from pathlib import Path
 import requests
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-TOTAL = 59
+TOTAL = 61
 # `stores/season.ts` restores the last selection from this key (1h TTL). The
 # pages open on the *look-ahead* season otherwise, which is not the one these
 # tests seed - and a list whose ids aren't in the displayed season renders
@@ -382,9 +382,9 @@ def drag_row(page, row_sel: str, src: int, dst: int, below: bool = True) -> None
     order comes from the component's own `dragIdx`/`placeholder` - so dispatching
     the three events directly is both sufficient and deterministic.
 
-    `bubbles: False` is load-bearing, not tidiness: the sidebar's own element
-    carries a `drop` handler that performs the SAME `move()`, so a bubbling drop
-    reorders twice and lands somewhere that looks almost right.
+    The drop bubbles, as a real one does: My List's only drop handler is on its
+    `<aside>`, and Randomize's rail resets `dragIdx` in the row's handler, so its
+    list's own handler then does nothing. The other three events stay on the row.
 
     `below` picks which half of the target row the cursor is in, because
     `calcPlaceholder` returns `idx` above the midpoint and `idx + 1` below it.
@@ -398,7 +398,7 @@ def drag_row(page, row_sel: str, src: int, dst: int, below: bool = True) -> None
         const ev = (t) => new DragEvent(t, { bubbles: false, cancelable: true, clientY: y });
         a.dispatchEvent(new DragEvent('dragstart', { bubbles: false }));
         b.dispatchEvent(ev('dragover'));
-        b.dispatchEvent(ev('drop'));
+        b.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientY: y }));
         a.dispatchEvent(new DragEvent('dragend', { bubbles: false }));
         return true;
     }""", [row_sel, src, dst, below])
@@ -850,7 +850,7 @@ def test_compare_two_users(page, backend: str, frontend: str):
     """
     ts = int(time.time())
     user_a, user_b = f"ui_cmp_A_{ts}", f"ui_cmp_B_{ts}"
-    step(10, f"step 1/5: seeding {user_a} and {user_b} with known, differing orders")
+    step(10, f"step 1/6: seeding {user_a} and {user_b} with known, differing orders")
     tokens = {}
     for name in (user_a, user_b):
         r = requests.post(f"{backend}/api/auth/signup",
@@ -865,7 +865,7 @@ def test_compare_two_users(page, backend: str, frontend: str):
     for name, order in ((user_a, ORDER_A), (user_b, ORDER_B)):
         seed_list(backend, tokens[name], order)
 
-    step(10, "step 2/5: signing in as user A and opening /compare")
+    step(10, "step 2/6: signing in as user A and opening /compare")
     page.goto(frontend)
     page.evaluate("([t, u]) => { localStorage.setItem('token', t);"
                   " localStorage.setItem('username', u); }", [tokens[user_a], user_a])
@@ -874,7 +874,7 @@ def test_compare_two_users(page, backend: str, frontend: str):
     page.wait_for_timeout(2500)
     assert "/login" not in page.url, "Compare redirected to /login despite a valid token"
 
-    step(10, f"step 3/5: picking {user_b} as the second user")
+    step(10, f"step 3/6: picking {user_b} as the second user")
     # Watch what the box actually sends. The picker re-queries
     # `/api/users?q=<typed>` off the bound `filterText`; break that binding and
     # typing produces no request at all. The page's initial unfiltered
@@ -905,7 +905,7 @@ def test_compare_two_users(page, backend: str, frontend: str):
         page.keyboard.press("Enter")
     page.wait_for_timeout(2000)
 
-    step(10, "step 4/5: the box queried the backend, and the user was selected")
+    step(10, "step 4/6: the box queried the backend, and the user was selected")
     # SPECIFIC FIRST. This asserts the mechanism - typing reaches `/api/users` -
     # and it must run before the `picked` check below, which is the general
     # "it worked out" one.
@@ -941,7 +941,7 @@ def test_compare_two_users(page, backend: str, frontend: str):
     except Exception:
         raise AssertionError(f"no comparison rows rendered after picking {user_b}")
 
-    step(10, "step 5/5: verifying the ranks and diffs on screen")
+    step(10, "step 5/6: verifying the ranks and diffs on screen")
     rows = page.evaluate("""() => [...document.querySelectorAll('[data-compare-row]')].map(e => ({
         id: +e.getAttribute('data-compare-row'),
         a: e.getAttribute('data-rank-a'),
@@ -956,7 +956,16 @@ def test_compare_two_users(page, backend: str, frontend: str):
         assert (got["a"], got["b"], got["d"]) == (str(want_a), str(want_b), str(want_d)), (
             f"media {media_id}: expected rankA={want_a} rankB={want_b} diff={want_d}, "
             f"got rankA={got['a']} rankB={got['b']} diff={got['d']}")
-    step(10, f"PASS - {len(EXPECTED)} shared rows, ranks and diffs all match the seeded orders")
+
+    step(10, f"step 6/6: clearing the second user empties their side")
+    page.locator(".clear-select").first.click()
+    page.wait_for_timeout(1500)
+    left = page.evaluate(
+        "() => [...document.querySelectorAll('[data-rank-b]')].filter(e => e.getAttribute('data-rank-b')).length")
+    assert left == 0, (
+        f"{left} row(s) still show {user_b}'s rank after the second user was cleared")
+    step(10, f"PASS - {len(EXPECTED)} shared rows, ranks and diffs all match the seeded orders, "
+             f"and clearing {user_b} empties their side")
 
 def test_admin_page(page, backend: str, frontend: str):
     """The admin page and its playback-account picker.
@@ -3918,6 +3927,15 @@ def test_admin_users_page(page, backend: str, frontend: str):
     assert page.locator("[data-user-row]").count() == 1, \
         f"filtering for {name} left {page.locator('[data-user-row]').count()} rows"
 
+    page.fill('input[placeholder="Filter by username or email"]', "zz_no_such_account")
+    page.wait_for_timeout(300)
+    widths = page.evaluate("""() => ({
+        heads: document.querySelectorAll('table thead th').length,
+        span: Number(document.querySelector('table tbody td[colspan]')?.getAttribute('colspan') ?? 0),
+    })""")
+    assert widths["span"] == widths["heads"], (
+        f"the 'No account matches' row spans {widths['span']} of {widths['heads']} columns")
+
     step(33, "step 4/6: sorting flips the header's aria-sort")
     page.fill('input[placeholder="Filter by username or email"]', "")
     page.wait_for_timeout(300)
@@ -4272,7 +4290,121 @@ def test_nicknames_set_and_shown(page, backend: str, frontend: str, token: str):
     step(36, f"PASS - set {nickname!r} through the UI, and {other}'s {other_nick!r} renders")
 
 
+def test_options_account_section(page, backend: str, frontend: str, token: str):
+    """Options shows the Account section, and /admin/users' link opens it.
+
+    The section renders only once `loadAccount()` has answered, and the only
+    caller that runs on open lived in a reactive block that left with an
+    unrelated control. The section then vanished for every user with nothing
+    failing: no flow ever opened Options looking for it.
+    """
+    step(60, "step 1/3: a signed-in user opens Options and sees Account")
+    page.goto(frontend)
+    page.evaluate("t => localStorage.setItem('token', t)", token)
+    page.goto(frontend)
+    page.get_by_role("button", name="Options").click()
+    account = page.locator("details summary:has-text('Account')")
+    try:
+        account.wait_for(timeout=15_000)
+    except Exception:
+        raise AssertionError("Options opened without the Account section - "
+                             "nothing loaded the account on open")
+    page.keyboard.press("Escape")
+
+    step(60, "step 2/3: minting an admin token for the /admin/users link")
+    tok = admin_token()
+    if not tok:
+        step(60, "SKIP - could not sign an admin token (node or backend/.env missing)")
+        return
+    me = requests.get(f"{backend}/api/auth/account", timeout=15,
+                      headers={"Authorization": f"Bearer {tok}"})
+    assert me.status_code == 200, f"/api/auth/account: {me.status_code} {me.text[:120]}"
+    admin_name = me.json()["username"]
+    prev_user = page.evaluate("localStorage.getItem('username')")
+
+    step(60, "step 3/3: 'Manage my account' opens Options with Account expanded")
+    try:
+        page.evaluate("([t, u]) => { localStorage.setItem('token', t);"
+                      " localStorage.setItem('username', u); }", [tok, admin_name])
+        page.goto(f"{frontend}/admin/users")
+        page.get_by_role("button", name="Manage my account").click()
+        try:
+            page.wait_for_selector("details[open] summary:has-text('Account')", timeout=15_000)
+        except Exception:
+            raise AssertionError("'Manage my account' opened Options without the Account "
+                                 "section expanded")
+        page.keyboard.press("Escape")
+    finally:
+        page.evaluate("([t, u]) => { localStorage.setItem('token', t);"
+                      " u ? localStorage.setItem('username', u) : localStorage.removeItem('username'); }",
+                      [token, prev_user])
+    step(60, "PASS - Account is in Options, and the admin link opens it")
+
+
+def test_rank_it_keeps_a_move(page, backend: str, frontend: str, token: str):
+    """A Watched move made just before Rank it is saved together with it.
+
+    A move waits ~400 ms and is saved through Randomize's save queue; Rank it
+    sent its own order straight away, outside that queue. When the move's save
+    landed after Rank it's, the server kept the older order and two shows ended
+    up sharing a rank. The move's save is held here until Rank it has acted,
+    which is that race made certain. Rank it is set to add at the top, where
+    the stale order collides with the ranked show.
+    """
+    step(61, "step 1/4: two watched shows, a third open in the pane, Rank it adds at the top")
+    ids = season_ids(backend, 3)
+    seed_list(backend, token, ids)
+    unhide(backend, token, ids)
+    mark_watched(backend, token, ids[:2])
+    auth = {"Authorization": f"Bearer {token}"}
+    saved = requests.get(f"{backend}/api/options", headers=auth, timeout=15).json()
+    r = requests.put(f"{backend}/api/options", headers=auth, timeout=15,
+                     json={**saved, "addWatchedTo": "TOP"})
+    assert r.status_code == 200, f"could not set Add Watched to: Top: {r.status_code}"
+    held: list = []
+    def hold_first(route):
+        if not held and route.request.method == "PATCH":
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/jellyfin/stream/**", lambda r: r.abort())
+    try:
+        open_random(page, frontend, token, {"width": 1600, "height": 950})
+        page.wait_for_selector("[data-rank-row]", timeout=30_000)
+        open_show(page)
+
+        step(61, "step 2/4: move a watched show, and hold its save")
+        page.route("**/api/list/rank", hold_first)
+        drag_row(page, "[data-rank-row]", 0, 1, below=True)
+        page.wait_for_timeout(900)
+        assert held, "the move sent no PATCH /api/list/rank to hold"
+
+        step(61, "step 3/4: Rank it while the move's save is still out")
+        page.click("[data-rank-it]")
+        page.wait_for_timeout(1200)
+        held[0].continue_()
+        page.wait_for_timeout(2500)
+        screen = row_order(page, "[data-rank-row]")
+    finally:
+        page.unroute("**/api/list/rank")
+        page.unroute("**/jellyfin/stream/**")
+        requests.put(f"{backend}/api/options", headers=auth, timeout=15, json=saved)
+
+    step(61, "step 4/4: the server holds the order on screen, every rank distinct")
+    rows = requests.get(f"{backend}/api/list", headers=auth, timeout=15,
+                        params={"season": SEEDED_SEASON, "year": SEEDED_YEAR}).json()
+    ranks = {row["mediaId"]: row.get("watchedRank") for row in rows if row.get("watched")}
+    assert len(set(ranks.values())) == len(ranks), (
+        f"two watched shows share a rank on the server ({ranks}) - the move's "
+        f"save landed after Rank it's and overwrote it")
+    server = sorted(ranks, key=lambda m: ranks[m])
+    assert server == screen, f"the server's order {server} is not the order on screen {screen}"
+    step(61, f"PASS - {screen} saved as shown, ranks {ranks}")
+
+
 SELECTABLE_FLOWS = {
+    "options account section",
+    "rank it keeps a move",
     "compare 2 users",
     "admin page",
     "unknown never hides",
@@ -5715,6 +5847,8 @@ def main():
                 ("popup live name",     lambda: test_popup_live_name(page, args.backend, frontend, token_a)),
                 ("add opens popup to name", lambda: test_add_opens_popup_to_name(page, args.backend, frontend, token_a)),
                 ("dblclick opens popup to name", lambda: test_dblclick_opens_popup_to_name(page, args.backend, frontend, token_a)),
+                ("options account section", lambda: test_options_account_section(page, args.backend, frontend, token_a)),
+                ("rank it keeps a move", lambda: test_rank_it_keeps_a_move(page, args.backend, frontend, token_a)),
             ]
             if args.only_flows:
                 want = [x.strip() for x in args.only_flows.split(",") if x.strip()]

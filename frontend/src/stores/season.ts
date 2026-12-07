@@ -4,38 +4,9 @@ import { writable, type Writable } from 'svelte/store';
 // Global Season / Year store shared by all pages
 // ---------------------------------------------------------------------------
 
-export type Season = 'WINTER' | 'SPRING' | 'SUMMER' | 'FALL';
+import { computeInitialSeason, type Season } from '../lib/seasons';
 
-/**
- * How early to switch the default view to the upcoming season.
- *
- * Was 76 days, which flipped the default about two weeks after the *current*
- * season's premieres - so for most of a season you landed on one where nothing
- * had aired and nothing could be in the library yet. 50 days moves the cutover
- * to roughly six weeks in, leaving the airing season as the default for longer
- * while still giving a month and a half of trailer-browsing lead time.
- *
- * Declared at the top of the module on purpose: `computeInitialSeason()` runs
- * during module initialisation (the store restores its value eagerly), so a
- * `const` declared next to that function sits in the temporal dead zone and
- * throws `Cannot access 'LOOKAHEAD_DAYS' before initialization` - which renders
- * the entire app blank, since the store never initialises.
- */
-const LOOKAHEAD_DAYS = 50;
-
-// Helper: derive the anime “production” season from today’s month.
-// Mapping follows the common industry convention:
-//   Winter : January - March  (0-2)
-//   Spring : April  - June   (3-5)
-//   Summer : July   - September (6-8)
-//   Fall   : October - December (9-11)
-function currentSeason(date: Date = new Date()): Season {
-  const m = date.getMonth();
-  if (m <= 2) return 'WINTER';
-  if (m <= 5) return 'SPRING';
-  if (m <= 8) return 'SUMMER';
-  return 'FALL';
-}
+export { SEASONS, currentSeason, nextSeasonInfo, computeInitialSeason, type Season } from '../lib/seasons';
 
 const STORAGE_KEY = 'season-year';
 // Persisted value expires after CACHE_TTL_MS to ensure we eventually return
@@ -140,40 +111,4 @@ if (typeof localStorage !== 'undefined') {
 // safeguard than not having the function.
 //
 // If the need returns, route it through `/api/anime`. `computeInitialSeason()`
-// above derives the season from the browser clock and needs no network at all.
-
-// Helper to compute next season start (anime industry boundaries: Jan/Apr/Jul/Oct)
-export function nextSeasonInfo(
-  season: Season,
-  year: number
-): { season: Season; year: number; starts: Date } {
-  switch (season) {
-    case 'WINTER':
-      return { season: 'SPRING', year, starts: new Date(year, 3, 1) }; // 1 Apr
-    case 'SPRING':
-      return { season: 'SUMMER', year, starts: new Date(year, 6, 1) }; // 1 Jul
-    case 'SUMMER':
-      return { season: 'FALL', year, starts: new Date(year, 9, 1) }; // 1 Oct
-    case 'FALL':
-    default:
-      return { season: 'WINTER', year: year + 1, starts: new Date(year + 1, 0, 1) }; // 1 Jan next yr
-  }
-}
-
-// Returns the season to show by default: the upcoming season if within
-// LOOKAHEAD_DAYS (declared at the top of this module) of its start, otherwise
-// the current season. Handles the cross-year case (FALL->WINTER) correctly.
-function computeInitialSeason(date: Date = new Date()): { season: Season; year: number } {
-  const m = date.getMonth();
-  let raw: Season;
-  if (m <= 2) raw = 'WINTER';
-  else if (m <= 5) raw = 'SPRING';
-  else if (m <= 8) raw = 'SUMMER';
-  else raw = 'FALL';
-
-  const rawYear = date.getFullYear();
-  const next = nextSeasonInfo(raw, rawYear);
-  const daysUntil = (next.starts.getTime() - date.getTime()) / 86_400_000;
-  if (daysUntil <= LOOKAHEAD_DAYS) return { season: next.season, year: next.year };
-  return { season: raw, year: rawYear };
-}
+// (lib/seasons.ts) derives the season from the browser clock and needs no network at all.

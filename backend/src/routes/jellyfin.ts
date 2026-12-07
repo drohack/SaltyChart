@@ -1,17 +1,18 @@
-import { Router, Response, NextFunction } from 'express';
+import { Router, Response } from 'express';
 import express from 'express';
-import axios, { AxiosInstance } from 'axios';
 import http from 'http';
 import https from 'https';
-import rateLimit from 'express-rate-limit';
 import prisma from '../db';
+import { perMinuteLimiter, isDevEnv } from '../lib/rateLimits';
+import { setAppConfig } from '../lib/appConfig';
+import { mapLimit } from '../lib/mapLimit';
 import { recordUpstream } from '../lib/upstreamHealth';
 import { requireAuth, requireAdmin, checkToken, AuthRequest } from '../middleware/auth';
 import {
-  classifyMatch,
   detectSeasonNumber,
   matchSeries,
   normalizeTitle,
+  indexByIds,
   type MatchableSeries,
 } from '../lib/animeMatch';
 import { ensureAnilistTvdbMap, crosswalkIds } from '../lib/anilistTvdbMap';
@@ -24,18 +25,22 @@ import {
   parseLookupTerm,
   searchBothKinds,
   lookupByProviderId,
+  candidateFromSkyhook,
   type RemoteCandidate,
 } from '../lib/remoteIdentity';
 import { skyhookSearch } from '../lib/skyhookIdentity';
 import { searchLibrary } from '../lib/libraryPick';
 import {
   closestDatedEpisode,
+  compareEpisodeOrder,
   AIR_DATE_TOLERANCE_MS,
   anilistDateToMs,
 } from '../lib/episodeMatch';
 import {
   resolveIdentity,
-  isDateVerified,
+  idIsAuthoritative,
+  isUnverifiedGuess,
+  classifyIdentity,
   dateSettlesCandidates,
   isIdConfident,
   rawIdentityOverride,
@@ -72,11 +77,12 @@ import { getItemRefreshApi } from '@jellyfin/sdk/lib/utils/api/item-refresh-api'
 import { MetadataRefreshMode } from '@jellyfin/sdk/lib/generated-client/models/metadata-refresh-mode';
 import { getSonarrConfig, sonarrEpisodesWithFiles, readSnapshotOurs } from '../lib/sonarrApi';
 import { startLibraryCheck, type LibraryCheckDeps, type Trigger } from '../lib/libraryCheck';
-import { classifyJellyfin, type SubState } from '../lib/libraryAudit';
+import { classifyJellyfin, type JellyfinStream, type SubState } from '../lib/libraryAudit';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models/base-item-dto';
 import { BaseItemKind } from '@jellyfin/sdk/lib/generated-client/models/base-item-kind';
 import { ItemFields } from '@jellyfin/sdk/lib/generated-client/models/item-fields';
 import { MediaStreamType } from '@jellyfin/sdk/lib/generated-client/models/media-stream-type';
+import type { MediaStream } from '@jellyfin/sdk/lib/generated-client/models/media-stream';
 
 // ---------------------------------------------------------------------------
 // /api/jellyfin - the whole Jellyfin integration: admin config + connection
@@ -92,56 +98,65 @@ import { MediaStreamType } from '@jellyfin/sdk/lib/generated-client/models/media
 const router = Router();
 router.use(express.json());
 
-const _isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-
-const jellyfinLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 120,
-  message: { error: 'Too many requests, please slow down.', code: 'RATE_LIMITED' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: () => _isDev,
-});
+const jellyfinLimiter = perMinuteLimiter(120);
 
 // Playback is a playlist refresh plus a segment every few seconds, and seeking
 // arrives in bursts - it would eat the 120/min budget within a minute.
-const streamLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 600,
-  message: { error: 'Too many requests, please slow down.', code: 'RATE_LIMITED' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: () => _isDev,
-});
+const streamLimiter = perMinuteLimiter(600);
 
-// undefined = not loaded yet; null = not configured
-let _configCache: JellyfinConfig | null | undefined;
+/** The three stored Jellyfin settings, as written. */
+interface JellyfinRows {
+  url: string;
+  apiKey: string;
+  userId: string;
+}
 
-export async function getJellyfinConfig(): Promise<JellyfinConfig | null> {
+/**
+ * The stored settings, and the connection they make (null = not configured).
+ * undefined = not loaded yet. Cached until `PUT /config`, the only writer of
+ * these keys, clears it - so playback does not read the DB for the account id.
+ */
+let _configCache: { rows: JellyfinRows; cfg: JellyfinConfig | null } | undefined;
+
+async function readJellyfinRows(): Promise<{ rows: JellyfinRows; cfg: JellyfinConfig | null }> {
   if (_configCache !== undefined) return _configCache;
-  const rows = await prisma.appConfig.findMany({
-    where: { key: { in: ['jellyfinUrl', 'jellyfinApiKey'] } },
+  const found = await prisma.appConfig.findMany({
+    where: { key: { in: ['jellyfinUrl', 'jellyfinApiKey', 'jellyfinUserId'] } },
   });
-  const url = (rows.find((r) => r.key === 'jellyfinUrl')?.value ?? '').replace(/\/+$/, '');
-  const apiKey = rows.find((r) => r.key === 'jellyfinApiKey')?.value ?? '';
-  _configCache = url && apiKey ? { url, apiKey } : null;
+  const value = (key: string) => found.find((r) => r.key === key)?.value ?? '';
+  const rows = { url: value('jellyfinUrl'), apiKey: value('jellyfinApiKey'), userId: value('jellyfinUserId') };
+  const url = rows.url.replace(/\/+$/, '');
+  _configCache = { rows, cfg: url && rows.apiKey ? { url, apiKey: rows.apiKey } : null };
   return _configCache;
 }
 
-// The client itself (axios instance, auth header, device id, the SDK `Api`)
-// lives in ../lib/jellyfinApi so the header has exactly one definition - the
-// raw proxy below sends it too, and the two must not be able to drift.
-export { jellyfinAxios, type JellyfinConfig };
+export async function getJellyfinConfig(): Promise<JellyfinConfig | null> {
+  return (await readJellyfinRows()).cfg;
+}
+
+/**
+ * The configured server's client plus its cached series list and film index -
+ * what the identity routes read. Null when Jellyfin is not configured.
+ */
+async function heldLibrary(): Promise<{
+  api: Api;
+  series: MatchableSeries[];
+  films: Awaited<ReturnType<typeof getFilmIndex>>;
+} | null> {
+  const cfg = await getJellyfinConfig();
+  if (!cfg) return null;
+  const api = await jellyfinApi(cfg);
+  const [series, films] = await Promise.all([getSeriesLibrary(api), libraryFilms(api)]);
+  return { api, series, films };
+}
 
 // Admin: read config - the URL only; the key is never sent back.
 router.get('/config', jellyfinLimiter, requireAuth, requireAdmin, async (_req, res) => {
-  const rows = await prisma.appConfig.findMany({
-    where: { key: { in: ['jellyfinUrl', 'jellyfinApiKey', 'jellyfinUserId'] } },
-  });
+  const { rows } = await readJellyfinRows();
   res.json({
-    url: rows.find((r) => r.key === 'jellyfinUrl')?.value ?? '',
-    apiKeySet: !!rows.find((r) => r.key === 'jellyfinApiKey')?.value,
-    userId: rows.find((r) => r.key === 'jellyfinUserId')?.value ?? '',
+    url: rows.url,
+    apiKeySet: !!rows.apiKey,
+    userId: rows.userId,
   });
 });
 
@@ -236,38 +251,21 @@ router.post('/identity/resolve', jellyfinLimiter, requireAuth, requireAdmin, asy
   // availability path is untouched.
   let tierFor: (id: number) => string | null = () => null;
   try {
-    const cfg = await getJellyfinConfig();
-    if (cfg) {
-      const api = await jellyfinApi(cfg);
-      const [series, films] = await Promise.all([getSeriesLibrary(api), getFilmIndex(api)]);
+    const held = await heldLibrary();
+    if (held) {
+      const { series, films } = held;
       const heldFilmTmdbIds = new Set(Object.keys(films));
       tierFor = (id) => {
         const t = titlesFor[String(id)];
         if (!Array.isArray(t) || !t.length) return null; // no titles sent - say nothing
-        const i = resolveIdentity(id);
-        return classifyMatch(
-          {
-            tvdbId: i.tvdbId, tmdbId: i.tmdbId, tmdbKind: i.tmdbKind,
-            titles: t.filter((x): x is string => typeof x === 'string'),
-            idIsAuthoritative: i.source !== 'remote' || i.confirmed,
-            rejected: i.rejected,
-          },
-          series,
-          heldFilmTmdbIds
-        );
+        return classifyIdentity(id, t.filter((x): x is string => typeof x === 'string'), series, heldFilmTmdbIds);
       };
-      const byTvdb = new Map<string, number>();
-      const byTmdb = new Map<string, number>();
-      for (const s of series) {
-        if (s.year == null) continue;
-        if (s.tvdbId) byTvdb.set(String(s.tvdbId), s.year);
-        if (s.tmdbId) byTmdb.set(String(s.tmdbId), s.year);
-      }
+      const { byTvdb, byTmdb } = indexByIds(series);
       yearFor = (c) =>
         c.tmdbKind === 'movie'
           ? (c.tmdbId ? films[String(c.tmdbId)]?.year ?? null : null)
-          : (c.tvdbId ? byTvdb.get(String(c.tvdbId)) : undefined) ??
-            (c.tmdbId ? byTmdb.get(String(c.tmdbId)) : undefined) ??
+          : (c.tvdbId ? byTvdb.get(String(c.tvdbId))?.year ?? undefined : undefined) ??
+            (c.tmdbId ? byTmdb.get(String(c.tmdbId))?.year ?? undefined : undefined) ??
             null;
     }
   } catch {
@@ -352,7 +350,7 @@ export async function triggerSweep(
   // The film index feeds the sweep's match tally - a film is only ever resolved
   // by id, so without it every held film would be counted "not in library".
   // Cached and persisted, so this is a memory read on all but the first call.
-  const films = await getFilmIndex(api).catch(() => ({} as Record<string, unknown>));
+  const films = await libraryFilms(api).catch(() => ({} as Record<string, unknown>));
   const heldFilmTmdbIds = new Set(Object.keys(films));
   if (sweepRunning()) return 'already-running'; // the daily timer won the race
   void runRemoteIdentitySweep(api, library, {
@@ -449,16 +447,10 @@ router.get('/identity/lookup', jellyfinLimiter, requireAuth, requireAdmin, async
   const yearQ = Number(req.query.year);
   const year = Number.isFinite(yearQ) ? yearQ : null;
   try {
-    const cfg = await getJellyfinConfig();
-    if (!cfg) return res.json({ mode: 'name', results: [] });
-    const api = await jellyfinApi(cfg);
-    const [series, films] = await Promise.all([getSeriesLibrary(api), getFilmIndex(api)]);
-    const byTvdb = new Map<string, MatchableSeries>();
-    const byTmdb = new Map<string, MatchableSeries>();
-    for (const s of series) {
-      if (s.tvdbId) byTvdb.set(String(s.tvdbId), s);
-      if (s.tmdbId) byTmdb.set(String(s.tmdbId), s);
-    }
+    const held = await heldLibrary();
+    if (!held) return res.json({ mode: 'name', results: [] });
+    const { api, series, films } = held;
+    const { byTvdb, byTmdb } = indexByIds(series);
 
     /** Complete the ids and name what the library holds under them. */
     const resolveLocal = (c: {
@@ -570,16 +562,8 @@ router.get('/identity/lookup', jellyfinLimiter, requireAuth, requireAdmin, async
       // metadata service) instead of hoping the cross-walk can fill them -
       // this Jellyfin's remote search returns TMDB only. Degrades to the
       // TMDB-only list if skyhook is unreachable.
-      const sky: RemoteCandidate[] = (await skyhookSearch(term.name)).slice(0, 5).map((s) => ({
-        tvdbId: s.tvdbId,
-        tmdbId: null,
-        tmdbKind: null,
-        matchedTitle: s.title,
-        exact: false,
-        year: s.firstAired ? Number(s.firstAired.slice(0, 4)) : null,
-        image: null,
-        premiereDate: s.firstAired,
-      }));
+      const sky: RemoteCandidate[] = (await skyhookSearch(term.name)).slice(0, 5)
+        .map((s) => candidateFromSkyhook(s, false));
       const cands = await searchBothKinds(api, term.name, year);
       // Merge, deduped by completed identity - a skyhook row and a TMDB row
       // for the same series collapse into one, keeping the richer fields.
@@ -677,27 +661,15 @@ router.put('/config', jellyfinLimiter, requireAuth, requireAdmin, async (req, re
   // so Save in that state replaced a working URL with whatever the form fell
   // back to, silently breaking availability and playback for everyone.
   if (cleanUrl) {
-    await prisma.appConfig.upsert({
-      where: { key: 'jellyfinUrl' },
-      update: { value: cleanUrl },
-      create: { key: 'jellyfinUrl', value: cleanUrl },
-    });
+    await setAppConfig('jellyfinUrl', cleanUrl);
   }
   if (typeof apiKey === 'string' && apiKey.trim()) {
-    await prisma.appConfig.upsert({
-      where: { key: 'jellyfinApiKey' },
-      update: { value: apiKey.trim() },
-      create: { key: 'jellyfinApiKey', value: apiKey.trim() },
-    });
+    await setAppConfig('jellyfinApiKey', apiKey.trim());
   }
   // Unlike the key, an empty user id is a meaningful choice: it means "fall
   // back to an administrator", so it is written rather than ignored.
   if (typeof userId === 'string') {
-    await prisma.appConfig.upsert({
-      where: { key: 'jellyfinUserId' },
-      update: { value: userId.trim() },
-      create: { key: 'jellyfinUserId', value: userId.trim() },
-    });
+    await setAppConfig('jellyfinUserId', userId.trim());
     cachedUserId = null;
   }
   _configCache = undefined;
@@ -709,13 +681,7 @@ router.put('/config', jellyfinLimiter, requireAuth, requireAdmin, async (req, re
 // reported in-body for inline display.
 router.post('/config/test', jellyfinLimiter, requireAuth, requireAdmin, async (req, res) => {
   const { url, apiKey } = req.body ?? {};
-  const rows = await prisma.appConfig.findMany({
-    where: { key: { in: ['jellyfinUrl', 'jellyfinApiKey'] } },
-  });
-  const stored = {
-    url: rows.find((r) => r.key === 'jellyfinUrl')?.value ?? '',
-    apiKey: rows.find((r) => r.key === 'jellyfinApiKey')?.value ?? '',
-  };
+  const stored = (await readJellyfinRows()).rows;
   const testUrl = (typeof url === 'string' && url.trim() ? url.trim() : stored.url).replace(
     /\/+$/,
     ''
@@ -778,18 +744,13 @@ router.post('/config/test', jellyfinLimiter, requireAuth, requireAdmin, async (r
 // Library index + availability
 // ---------------------------------------------------------------------------
 
-interface JfSeries extends MatchableSeries {
-  /** Jellyfin ItemId - `MatchableSeries.id` holds the same value. */
-  itemId: string;
-}
-
-let _library: { series: JfSeries[]; expires: number } | null = null;
-let _libraryInFlight: Promise<JfSeries[]> | null = null;
+let _library: { series: MatchableSeries[]; expires: number } | null = null;
+let _libraryInFlight: Promise<MatchableSeries[]> | null = null;
 let _libraryInFlightForced = false;
 /** When a `fresh` re-check last forced a refetch (throttled below). */
 let _lastLibraryRefresh = 0;
 /** The DB-backed copy, so a restart doesn't refetch the whole library (2271). */
-let _libraryPersisted: { series: JfSeries[]; total: number; at: number } | null = null;
+let _libraryPersisted: { series: MatchableSeries[]; total: number; at: number } | null = null;
 
 /**
  * Keeping a `Map` cache across restarts.
@@ -881,8 +842,8 @@ const SERIES_FIELDS = [ItemFields.ProviderIds, ItemFields.OriginalTitle];
  * list endpoints, which reads exactly like "no ids exist" and silently
  * disables the id-confidence tier.
  */
-function toJfSeries(items: BaseItemDto[]): JfSeries[] {
-  const series: JfSeries[] = [];
+function toJfSeries(items: BaseItemDto[]): MatchableSeries[] {
+  const series: MatchableSeries[] = [];
   for (const it of items) {
     if (!it.Name || !it.Id) continue;
     const norms = [normalizeTitle(String(it.Name))];
@@ -900,7 +861,6 @@ function toJfSeries(items: BaseItemDto[]): JfSeries[] {
     const tmdb = it.ProviderIds?.Tmdb ?? it.ProviderIds?.tmdb ?? null;
     series.push({
       id: String(it.Id),
-      itemId: String(it.Id),
       title: String(it.Name),
       norms,
       tvdbId: tvdb == null ? null : String(tvdb),
@@ -918,7 +878,7 @@ function toJfSeries(items: BaseItemDto[]): JfSeries[] {
  * viewer after every deploy paid for it, and in development it was most of
  * what pegged the Jellyfin server.
  */
-async function loadPersistedLibrary(): Promise<{ series: JfSeries[]; total: number; at: number } | null> {
+async function loadPersistedLibrary(): Promise<{ series: MatchableSeries[]; total: number; at: number } | null> {
   try {
     const rows = await prisma.appConfig.findMany({
       where: { key: { in: [LIBRARY_KEY, LIBRARY_AT_KEY] } },
@@ -926,7 +886,7 @@ async function loadPersistedLibrary(): Promise<{ series: JfSeries[]; total: numb
     const raw = rows.find((r) => r.key === LIBRARY_KEY)?.value;
     const at = Number(rows.find((r) => r.key === LIBRARY_AT_KEY)?.value ?? 0);
     if (!raw || !at) return null;
-    const parsed = JSON.parse(raw) as { series: JfSeries[]; total: number };
+    const parsed = JSON.parse(raw) as { series: MatchableSeries[]; total: number };
     if (!Array.isArray(parsed?.series) || !parsed.series.length) return null;
     return { series: parsed.series, total: parsed.total ?? parsed.series.length, at };
   } catch {
@@ -934,17 +894,11 @@ async function loadPersistedLibrary(): Promise<{ series: JfSeries[]; total: numb
   }
 }
 
-async function savePersistedLibrary(series: JfSeries[], total: number, at: number): Promise<void> {
+async function savePersistedLibrary(series: MatchableSeries[], total: number, at: number): Promise<void> {
   const value = JSON.stringify({ series, total });
   try {
-    await prisma.appConfig.upsert({
-      where: { key: LIBRARY_KEY }, update: { value }, create: { key: LIBRARY_KEY, value },
-    });
-    await prisma.appConfig.upsert({
-      where: { key: LIBRARY_AT_KEY },
-      update: { value: String(at) },
-      create: { key: LIBRARY_AT_KEY, value: String(at) },
-    });
+    await setAppConfig(LIBRARY_KEY, value);
+    await setAppConfig(LIBRARY_AT_KEY, String(at));
   } catch (err) {
     console.warn('[jellyfin] could not persist the library cache', jellyfinErrorInfo(err));
   }
@@ -970,6 +924,11 @@ async function libraryUserId(): Promise<string | undefined> {
   return (cfg && (await jellyfinUserId(cfg))) || undefined;
 }
 
+/** The film index, listed as the playback account like every other listing. */
+export async function libraryFilms(api: Api) {
+  return getFilmIndex(api, await libraryUserId());
+}
+
 /** Series count only - no items serialised, so it is cheap to ask often. */
 async function countSeries(api: Api): Promise<number | null> {
   const { data } = await getItemsApi(api).getItems(
@@ -993,7 +952,7 @@ async function countSeries(api: Api): Promise<number | null> {
  * `DateLastSaved` on items, so the watermark is our own fetch time rather than
  * a max over the results - hence the overlap window.
  */
-export async function getSeriesLibrary(api: Api, force = false): Promise<JfSeries[]> {
+export async function getSeriesLibrary(api: Api, force = false): Promise<MatchableSeries[]> {
   if (!force && _library && _library.expires > Date.now()) return _library.series;
 
   // Stale-while-revalidate, the same rule `/api/anime` already applies to an
@@ -1018,7 +977,7 @@ export async function getSeriesLibrary(api: Api, force = false): Promise<JfSerie
 }
 
 /** The blocking refresh. Only awaited when there is no usable copy to serve. */
-async function getSeriesLibraryFresh(api: Api, force: boolean): Promise<JfSeries[]> {
+async function getSeriesLibraryFresh(api: Api, force: boolean): Promise<MatchableSeries[]> {
   // Coalesce: the Randomize page asks about every show at once, and without
   // this each request pulled the whole library separately - dozens of
   // simultaneous full-library queries that all timed out, which reported
@@ -1044,7 +1003,7 @@ async function getSeriesLibraryFresh(api: Api, force: boolean): Promise<JfSeries
     }
 
     const now = Date.now();
-    let series: JfSeries[] | null = null;
+    let series: MatchableSeries[] | null = null;
     let total: number | null = null;
 
     if (!force && cached && now - cached.at < LIBRARY_FULL_REFRESH_MS) {
@@ -1202,12 +1161,23 @@ async function getFirstEpisode(
     const numbered = eps.filter((e) => (e.ParentIndexNumber ?? 0) >= 1);
     pool = numbered.length ? numbered : eps;
   }
-  pool.sort(
-    (a, b) =>
-      (a.ParentIndexNumber ?? 0) - (b.ParentIndexNumber ?? 0) ||
-      (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0)
-  );
+  pool.sort(compareEpisodeOrder);
   return finishEpisode(api, pool[0]);
+}
+
+/**
+ * A Jellyfin media stream in the shape `classifyJellyfin` reads. The Watch
+ * pop-up's `english` and /admin/sonarr's audit both map through here, which is
+ * what lets them agree about one file by construction.
+ */
+function toAuditStream(m: MediaStream): JellyfinStream {
+  return {
+    type: String(m.Type ?? ''),
+    language: m.Language ?? null,
+    title: m.Title ?? null,
+    displayTitle: m.DisplayTitle ?? null,
+    isForced: !!m.IsForced,
+  };
 }
 
 /** Resolve the one chosen episode's media source id. */
@@ -1233,15 +1203,7 @@ async function finishEpisode(api: Api, ep: any) {
     );
     const source = one.Items?.[0]?.MediaSources?.[0];
     if (source?.Id) mediaSourceId = String(source.Id);
-    english = classifyJellyfin(
-      (source?.MediaStreams ?? []).map((m) => ({
-        type: String(m.Type ?? ''),
-        language: m.Language ?? null,
-        title: m.Title ?? null,
-        displayTitle: m.DisplayTitle ?? null,
-        isForced: !!m.IsForced,
-      }))
-    );
+    english = classifyJellyfin((source?.MediaStreams ?? []).map(toAuditStream));
   } catch {
     /* fall back to the item id, as the previous code did on an empty list */
   }
@@ -1525,7 +1487,7 @@ async function lookUpAvailability(
     // and it is where "The Last Blossom" -> *House* came from. Measured: cutting
     // it removes 26 wrong matches and costs 1 real one.
     if (identity.tmdbKind === 'movie' && identity.tmdbId) {
-      const films = await getFilmIndex(api);
+      const films = await libraryFilms(api);
       const film = films[identity.tmdbId];
       if (!film) {
         const data = { available: false, matchedBy: 'id', idConfident };
@@ -1549,9 +1511,7 @@ async function lookUpAvailability(
         // Date-verified rows are NOT flagged: /admin/matching renders them
         // green-verified, and a warning that fires on the ordinary case is a
         // warning nobody reads - the same lesson tier-0 titles already taught.
-        unverified:
-          identity.source === 'remote' && !identity.confirmed &&
-          !isDateVerified(identity.note),
+        unverified: isUnverifiedGuess(identity),
       };
       rememberAvailability(mediaId, data, 60 * 60 * 1000);
       return data;
@@ -1567,7 +1527,7 @@ async function lookUpAvailability(
       // A resolver guess is positive-only: it may add a Watch button, never take
       // one away. Only the community map and human-confirmed rows may end the
       // lookup on a miss.
-      idIsAuthoritative: identity.source !== 'remote' || identity.confirmed,
+      idIsAuthoritative: idIsAuthoritative(identity),
     };
 
     let library = await getSeriesLibrary(api);
@@ -1634,9 +1594,7 @@ async function lookUpAvailability(
       // human confirmed on /admin/matching is fact again.
       // Same rule as the film branch above: a date-verified resolver id is
       // not an "unconfirmed match", and /admin/matching agrees.
-      unverified:
-        hit.confidence === 'id' && identity.source === 'remote' &&
-        !identity.confirmed && !isDateVerified(identity.note),
+      unverified: hit.confidence === 'id' && isUnverifiedGuess(identity),
     };
     rememberAvailability(mediaId, data, 60 * 60 * 1000);
     return data;
@@ -1647,6 +1605,24 @@ async function lookUpAvailability(
     console.warn(`[jellyfin] availability lookup failed for ${mediaId}:`, err?.message ?? err);
     return { available: false, unknown: true };
   }
+}
+
+/**
+ * "Scan for new and updated files" in Jellyfin's own refresh dialog: Default
+ * modes, nothing replaced. A FullRefresh would re-download every image and
+ * overwrite metadata someone may have fixed by hand.
+ */
+async function refreshDefault(api: Api, itemId: string): Promise<void> {
+  await getItemRefreshApi(api).refreshItem(
+    {
+      itemId,
+      metadataRefreshMode: MetadataRefreshMode.Default,
+      imageRefreshMode: MetadataRefreshMode.Default,
+      replaceAllMetadata: false,
+      replaceAllImages: false,
+    },
+    { timeout: 30_000 }
+  );
 }
 
 /**
@@ -1665,11 +1641,9 @@ async function libraryCheckDeps(): Promise<LibraryCheckDeps> {
   if (jfCfg) {
     const api = await jellyfinApi(jfCfg);
     const seriesByTvdb = new Map<string, string>();
-    const index = (list: JfSeries[]) => {
+    const index = (list: MatchableSeries[]) => {
       seriesByTvdb.clear();
-      for (const s of list) {
-        if (s.tvdbId && !seriesByTvdb.has(String(s.tvdbId))) seriesByTvdb.set(String(s.tvdbId), s.itemId);
-      }
+      for (const [tvdb, s] of indexByIds(list).byTvdb) seriesByTvdb.set(tvdb, s.id);
     };
     index(await getSeriesLibrary(api));
     // The cached list is served stale-while-revalidate, so a series Sonarr
@@ -1689,29 +1663,11 @@ async function libraryCheckDeps(): Promise<LibraryCheckDeps> {
         );
         return (data.Items ?? []).map((e) => ({
           path: String(e.Path ?? ''),
-          streams: (e.MediaStreams ?? []).map((m) => ({
-            type: String(m.Type ?? ''),
-            language: m.Language ?? null,
-            title: m.Title ?? null,
-            displayTitle: m.DisplayTitle ?? null,
-            isForced: !!m.IsForced,
-          })),
+          streams: (e.MediaStreams ?? []).map(toAuditStream),
         }));
       },
-      // "Scan for new and updated files" in Jellyfin's own refresh dialog:
-      // Default modes, nothing replaced. A FullRefresh would re-download every
-      // image and overwrite metadata someone may have fixed by hand.
       async refresh(itemId) {
-        await getItemRefreshApi(api).refreshItem(
-          {
-            itemId,
-            metadataRefreshMode: MetadataRefreshMode.Default,
-            imageRefreshMode: MetadataRefreshMode.Default,
-            replaceAllMetadata: false,
-            replaceAllImages: false,
-          },
-          { timeout: 30_000 }
-        );
+        await refreshDefault(api, itemId);
       },
       forget(seriesId) {
         forgetAvailabilityWhere((d) => d?.seriesId === seriesId);
@@ -1723,18 +1679,7 @@ async function libraryCheckDeps(): Promise<LibraryCheckDeps> {
       async scanLibraries() {
         const { data } = await getLibraryStructureApi(api).getVirtualFolders({ timeout: 30_000 });
         const tv = (data ?? []).filter((f) => f.CollectionType === 'tvshows' && f.ItemId);
-        for (const f of tv) {
-          await getItemRefreshApi(api).refreshItem(
-            {
-              itemId: String(f.ItemId),
-              metadataRefreshMode: MetadataRefreshMode.Default,
-              imageRefreshMode: MetadataRefreshMode.Default,
-              replaceAllMetadata: false,
-              replaceAllImages: false,
-            },
-            { timeout: 30_000 }
-          );
-        }
+        for (const f of tv) await refreshDefault(api, String(f.ItemId));
         return tv.map((f) => String(f.Name ?? f.ItemId));
       },
       async reindex() {
@@ -1768,11 +1713,9 @@ router.get('/library/search', jellyfinLimiter, requireAuth, async (req, res) => 
   const term = String(req.query.term ?? '').slice(0, 200);
   if (!term.trim()) return res.json({ results: [] });
   try {
-    const cfg = await getJellyfinConfig();
-    if (!cfg) return res.json({ results: [] });
-    const api = await jellyfinApi(cfg);
-    const [series, films] = await Promise.all([getSeriesLibrary(api), getFilmIndex(api)]);
-    return res.json({ results: searchLibrary(term, series, films) });
+    const held = await heldLibrary();
+    if (!held) return res.json({ results: [] });
+    return res.json({ results: searchLibrary(term, held.series, held.films) });
   } catch (err) {
     console.warn('[jellyfin] library search failed:', jellyfinErrorInfo(err));
     return res.status(502).json({ error: 'Could not search the library', code: 'UPSTREAM_ERROR' });
@@ -1877,10 +1820,9 @@ router.post('/identity/pick', jellyfinLimiter, requireAuth, async (req: AuthRequ
     });
   }
   try {
-    const cfg = await getJellyfinConfig();
-    if (!cfg) return res.status(503).json({ error: 'Jellyfin is not configured', code: 'NOT_CONFIGURED' });
-    const api = await jellyfinApi(cfg);
-    const [series, films] = await Promise.all([getSeriesLibrary(api), getFilmIndex(api)]);
+    const held = await heldLibrary();
+    if (!held) return res.status(503).json({ error: 'Jellyfin is not configured', code: 'NOT_CONFIGURED' });
+    const { series, films } = held;
     const hitSeries = series.find((s) => s.id === itemId);
     const filmEntry = Object.entries(films).find(([, f]) => f.itemId === itemId);
     if (!hitSeries && !filmEntry) {
@@ -1986,16 +1928,12 @@ export async function availabilityFor(
   const cfg = await getJellyfinConfig();
   if (!cfg) return out;
   const api = await jellyfinApi(cfg);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const it = items[next++];
-      out.set(it.mediaId, await resolveAvailability(api, it.mediaId, it.titles, fresh, it.startDate, it.status ?? null));
-    }
-  };
-  // The batch route's pool size, for its reason: on a cold cache, walk the
-  // library at a steady rate rather than open every episode query at once.
-  await Promise.all(Array.from({ length: Math.min(5, items.length) }, worker));
+  // A warm cache makes every entry a Map lookup, so the pool only matters on a
+  // cold one - where the point is to walk the library at a steady rate rather
+  // than open every episode query against it at once.
+  await mapLimit(items, 5, async (it) => {
+    out.set(it.mediaId, await resolveAvailability(api, it.mediaId, it.titles, fresh, it.startDate, it.status ?? null));
+  });
   return out;
 }
 
@@ -2022,23 +1960,10 @@ router.post('/availability/batch', jellyfinLimiter, requireAuth, async (req, res
     return res.json(out);
   }
 
-  const api = await jellyfinApi(cfg);
-  const out: Record<number, any> = {};
-  // A warm cache makes every entry a Map lookup, so this pool only matters on a
-  // cold one - where the point is to walk the library at a steady rate rather
-  // than open 50 simultaneous episode queries against it.
-  const CONCURRENCY = 5;
-  let next = 0;
   const startedAt = Date.now();
-  const worker = async () => {
-    while (next < items.length) {
-      const it = items[next++];
-      out[it.mediaId] = await resolveAvailability(
-        api, it.mediaId, it.titles, false, it.startDate, typeof it.status === 'string' ? it.status : null
-      );
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+  const out: Record<number, any> = Object.fromEntries(await availabilityFor(
+    items.map((it: any) => ({ ...it, status: typeof it.status === 'string' ? it.status : null }))
+  ));
 
   // One line that separates every way this can go. Without it, "no Watch
   // buttons on the page" was indistinguishable from "everything resolved and
@@ -2056,17 +1981,13 @@ router.post('/availability/batch', jellyfinLimiter, requireAuth, async (req, res
     `[jellyfin] availability batch: ${items.length} asked, ${available} available, ` +
     `${vals.length - available - unknown} absent, ${unknown} unknown, ${Date.now() - startedAt}ms`;
   if (unknown) console.warn(`${line}  <- ${unknown} lookup(s) FAILED, not "not in library"`);
-  else if (!_isDev) console.log(line);
+  else if (!isDevEnv) console.log(line);
   res.json(out);
 });
 
 // ---------------------------------------------------------------------------
 // Playback
 // ---------------------------------------------------------------------------
-
-/** The tiers live with `autoTier` in lib/jellyfinApi.ts, where they are tested. */
-const QUALITY = QUALITY_TIERS;
-
 
 /**
  * The Jellyfin account playback runs as.
@@ -2094,8 +2015,7 @@ const QUALITY = QUALITY_TIERS;
 let cachedUserId: { id: string; at: number } | null = null;
 
 async function jellyfinUserId(cfg: JellyfinConfig): Promise<string | null> {
-  const row = await prisma.appConfig.findUnique({ where: { key: 'jellyfinUserId' } });
-  const configured = (row?.value ?? '').trim();
+  const configured = (await readJellyfinRows()).rows.userId.trim();
   if (configured) return configured;
   if (cachedUserId && Date.now() - cachedUserId.at < 3_600_000) return cachedUserId.id;
   try {
@@ -2120,7 +2040,7 @@ router.get('/playback/:itemId', jellyfinLimiter, requireAuth, async (req, res) =
     return res.status(400).json({ error: 'Bad item id', code: 'BAD_REQUEST' });
   }
   const quality = String(req.query.quality ?? 'auto');
-  if (!(quality in QUALITY)) {
+  if (!(quality in QUALITY_TIERS)) {
     return res.status(400).json({ error: 'Unknown quality', code: 'BAD_REQUEST' });
   }
   const subtitleIndex = Number(req.query.subtitleIndex);
@@ -2144,17 +2064,16 @@ router.get('/playback/:itemId', jellyfinLimiter, requireAuth, async (req, res) =
     // headroom above the source. Two things make this cheaper than it was:
     //
     //   * an explicit tier (1080p/720p/480p) doesn't need them at all - the
-    //     numbers come from QUALITY - yet this used to probe anyway and throw
+    //     numbers come from QUALITY_TIERS - yet this used to probe anyway and throw
     //     the answer away, once per quality switch;
     //   * they cannot change for a given file, so the answer is cached rather
     //     than re-asked. Opening one pop-up makes two /playback calls (one to
     //     learn the tracks, one for the chosen track), which was four upstream
     //     PlaybackInfo requests where two will do.
     const dimsKey = `${itemId}:${req.query.mediaSourceId ?? ''}`;
+    // The boot restore already drops entries cached before containerBitrate existed.
     let dims: SourceDims | undefined = sourceDims.get(dimsKey)?.dims;
-    // An entry cached before containerBitrate existed is a miss, not a half-answer.
-    if (dims && typeof dims.containerBitrate !== 'number') dims = undefined;
-    if (!dims && QUALITY[quality] == null) {
+    if (!dims && QUALITY_TIERS[quality] == null) {
       const probe = await getMediaInfoApi(api).getPostedPlaybackInfo({
         itemId,
         ...(typeof req.query.mediaSourceId === 'string'
@@ -2173,7 +2092,7 @@ router.get('/playback/:itemId', jellyfinLimiter, requireAuth, async (req, res) =
       rememberSourceDims(dimsKey, dims);
     }
     const tier =
-      QUALITY[quality] ??
+      QUALITY_TIERS[quality] ??
       autoTier({
         width: dims?.width || 0,
         videoBitrate: dims?.bitrate || 0,
@@ -2452,6 +2371,26 @@ router.get('/stream/*', streamLimiter, async (req, res) => {
 });
 
 /**
+ * The ids and stream index both small-file routes take, validated once: hex
+ * item and source ids, a non-negative integer index. Null when any is
+ * malformed. Only these validated parts ever reach the upstream path.
+ */
+function smallFileParts(q: Record<string, unknown>): { itemId: string; mediaSourceId: string; index: number } | null {
+  const itemId = String(q.itemId ?? '');
+  const mediaSourceId = String(q.mediaSourceId ?? '');
+  const index = Number(q.index);
+  if (
+    !/^[a-f0-9-]{8,}$/i.test(itemId) ||
+    !/^[a-f0-9-]{8,}$/i.test(mediaSourceId) ||
+    !Number.isInteger(index) ||
+    index < 0
+  ) {
+    return null;
+  }
+  return { itemId, mediaSourceId, index };
+}
+
+/**
  * A subtitle track, converted by Jellyfin on its own box. `.ass` is a
  * pass-through of the original (styling, positioning, karaoke intact).
  *
@@ -2459,21 +2398,16 @@ router.get('/stream/*', streamLimiter, async (req, res) => {
  * - but kept and tested: it is the only way to inspect what a release ships.
  */
 router.get('/subtitles', streamLimiter, async (req, res) => {
-  const itemId = String(req.query.itemId ?? '');
-  const mediaSourceId = String(req.query.mediaSourceId ?? '');
-  const index = Number(req.query.index);
+  const parts = smallFileParts(req.query);
   const format = String(req.query.format ?? 'ass').toLowerCase();
-  if (
-    !/^[a-f0-9-]{8,}$/i.test(itemId) ||
-    !/^[a-f0-9-]{8,}$/i.test(mediaSourceId) ||
-    !Number.isInteger(index) ||
-    index < 0 ||
-    !['ass', 'vtt', 'srt'].includes(format)
-  ) {
+  if (!parts || !['ass', 'vtt', 'srt'].includes(format)) {
     return res.status(400).json({ error: 'Bad subtitle request', code: 'BAD_REQUEST' });
   }
-  (req as any).url = `/subtitles/Videos/${itemId}/${mediaSourceId}/Subtitles/${index}/0/Stream.${format}`;
-  return subtitleProxy(req as AuthRequest, res, format);
+  const { itemId, mediaSourceId, index } = parts;
+  return subtitleProxy(
+    req as AuthRequest, res, format,
+    `/Videos/${itemId}/${mediaSourceId}/Subtitles/${index}/0/Stream.${format}`
+  );
 });
 
 /**
@@ -2482,19 +2416,12 @@ router.get('/subtitles', streamLimiter, async (req, res) => {
  * release ships, and test_player asserts nothing requests it during playback.
  */
 router.get('/attachments', streamLimiter, async (req, res) => {
-  const itemId = String(req.query.itemId ?? '');
-  const mediaSourceId = String(req.query.mediaSourceId ?? '');
-  const index = Number(req.query.index);
-  if (
-    !/^[a-f0-9-]{8,}$/i.test(itemId) ||
-    !/^[a-f0-9-]{8,}$/i.test(mediaSourceId) ||
-    !Number.isInteger(index) ||
-    index < 0
-  ) {
+  const parts = smallFileParts(req.query);
+  if (!parts) {
     return res.status(400).json({ error: 'Bad attachment request', code: 'BAD_REQUEST' });
   }
-  (req as any).url = `/attachments/Videos/${itemId}/${mediaSourceId}/Attachments/${index}`;
-  return subtitleProxy(req as AuthRequest, res, 'font');
+  const { itemId, mediaSourceId, index } = parts;
+  return subtitleProxy(req as AuthRequest, res, 'font', `/Videos/${itemId}/${mediaSourceId}/Attachments/${index}`);
 });
 
 /**
@@ -2526,15 +2453,14 @@ function liftVttRegions(data: ArrayBuffer | Buffer): string {
 
 /**
  * Shared fetch for the two small-file endpoints above. Not routed through the
- * `/stream/*` proxy because the path is built here from validated parts
- * rather than taken from the caller.
+ * `/stream/*` proxy because `path` is built by those routes from validated
+ * parts (`smallFileParts`) rather than taken from the caller.
  */
-async function subtitleProxy(req: AuthRequest, res: Response, kind: string) {
+async function subtitleProxy(req: AuthRequest, res: Response, kind: string, path: string) {
   if (!(await queryTokenAuth(req, res))) return;
   const cfg = await getJellyfinConfig();
   if (!cfg) return res.status(503).json({ error: 'Jellyfin not configured', code: 'UPSTREAM_ERROR' });
 
-  const path = String(req.url).replace(/^\/(subtitles|attachments)/, '');
   try {
     const ax = jellyfinAxios(cfg);
     const { data, headers } = await ax.get(path, {

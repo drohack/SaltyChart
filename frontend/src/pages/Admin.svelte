@@ -191,138 +191,133 @@
     void loadSonarrConfig();
   });
 
+  /**
+   * Run a connection test. apiJson, not bare fetch: this page is the one most
+   * likely to face an unresponsive backend, and the button used to spin forever
+   * on one. Both test endpoints always answer 200 with { ok, ... }. 30s sits
+   * above the backend's own probe timeouts, so a slow service is reported by
+   * the server's answer rather than cut off by our abort.
+   */
+  async function testConfig<T extends { ok: boolean; error?: string }>(
+    path: string,
+    body: unknown,
+    label: string
+  ): Promise<T | { ok: false; error: string }> {
+    try {
+      return await apiJson<T>(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
+        body: JSON.stringify(body),
+      }, { label, timeoutMs: 30_000 });
+    } catch {
+      return { ok: false, error: "Couldn't reach the backend to run the test." };
+    }
+  }
+
+  /** Save a config block; `error` is the server's own message when it refused. */
+  async function saveConfig(path: string, body: unknown, label: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await apiFetch(path, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
+        body: JSON.stringify(body),
+      }, { label, timeoutMs: QUICK });
+      const data = await res.json();
+      return res.ok ? { ok: true } : { ok: false, error: data?.error ?? 'Save failed.' };
+    } catch (e) {
+      return {
+        ok: false,
+        error: (e as ApiError)?.unreachable ? "Couldn't reach the backend - nothing was saved." : 'Save failed.',
+      };
+    }
+  }
+
   async function snTestConnection() {
     snTesting = true;
     snTestResult = null;
-    try {
-      // Hits Sonarr's authenticated /system/status, so green proves the key is
-      // accepted rather than merely that something answered on the port.
-      snTestResult = await apiJson<NonNullable<typeof snTestResult>>(
-        '/api/sonarr/config/test',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-          body: JSON.stringify({ url: snUrl, apiKey: snKey || undefined }),
-        },
-        { label: 'sonarr/config-test', timeoutMs: 30_000 }
-      );
-      // A green test means these credentials work, so the folder and profile
-      // lists can be fetched with them right now. Doing it here is what stops
-      // the pickers staying greyed out until someone thinks to reload the page.
-      // Save first if the URL or key changed: /config/options reads the STORED
-      // config, not what is typed in the boxes.
-      if (snTestResult?.ok) await loadSonarrOptions();
-    } catch {
-      snTestResult = { ok: false, error: "Couldn't reach the backend to run the test." };
-    } finally {
-      snTesting = false;
-    }
+    // Hits Sonarr's authenticated /system/status, so green proves the key is
+    // accepted rather than merely that something answered on the port.
+    snTestResult = await testConfig<NonNullable<typeof snTestResult>>(
+      '/api/sonarr/config/test',
+      { url: snUrl, apiKey: snKey || undefined },
+      'sonarr/config-test'
+    );
+    // A green test means these credentials work, so the folder and profile
+    // lists can be fetched with them right now. Doing it here is what stops
+    // the pickers staying greyed out until someone thinks to reload the page.
+    // Save first if the URL or key changed: /config/options reads the STORED
+    // config, not what is typed in the boxes.
+    if (snTestResult?.ok) await loadSonarrOptions();
+    snTesting = false;
   }
 
   async function snSave() {
     snSaving = true;
     snSaveMsg = '';
     snSaveErr = '';
-    try {
-      const res = await apiFetch('/api/sonarr/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-        // Blank URL / key mean "keep the stored one", enforced server-side.
-        body: JSON.stringify({
-          url: snUrl.trim(),
-          apiKey: snKey || undefined,
-          tags: snTags.trim(),
-          markerTag: snMarkerTag.trim(),
-          rootFolderPath: snRootFolder,
-          qualityProfileId: snQualityProfileId,
-          seriesType: snSeriesType,
-        }),
-      }, { label: 'sonarr/config-save', timeoutMs: QUICK });
-      const data = await res.json();
-      if (res.ok) {
-        snSaveMsg = 'Saved.';
-        if (snKey.trim()) {
-          snKeySet = true;
-          snKey = '';
-        }
-        await loadSonarrConfig();
-      } else {
-        snSaveErr = data?.error ?? 'Save failed.';
+    // Blank URL / key mean "keep the stored one", enforced server-side.
+    const r = await saveConfig('/api/sonarr/config', {
+      url: snUrl.trim(),
+      apiKey: snKey || undefined,
+      tags: snTags.trim(),
+      markerTag: snMarkerTag.trim(),
+      rootFolderPath: snRootFolder,
+      qualityProfileId: snQualityProfileId,
+      seriesType: snSeriesType,
+    }, 'sonarr/config-save');
+    if (r.ok) {
+      snSaveMsg = 'Saved.';
+      if (snKey.trim()) {
+        snKeySet = true;
+        snKey = '';
       }
-    } catch (e) {
-      snSaveErr = (e as ApiError)?.unreachable
-        ? "Couldn't reach the backend - nothing was saved."
-        : 'Save failed.';
-    } finally {
-      snSaving = false;
+      await loadSonarrConfig();
+    } else {
+      snSaveErr = r.error ?? 'Save failed.';
     }
+    snSaving = false;
   }
 
   async function jfTestConnection() {
     jfTesting = true;
     jfTestResult = null;
-    try {
-      // apiJson, not bare fetch: this page is the one most likely to face an
-      // unresponsive backend, and the button used to spin forever on one. The
-      // test endpoint always answers 200 with { ok, ... }. 30s sits above the
-      // backend's own probe timeout, so a slow Jellyfin is reported by the
-      // server's answer rather than cut off by our abort.
-      jfTestResult = await apiJson<NonNullable<typeof jfTestResult>>(
-        '/api/jellyfin/config/test',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-          body: JSON.stringify({ url: jfUrl, apiKey: jfKey || undefined }),
-        },
-        { label: 'jellyfin/config-test', timeoutMs: 30_000 }
-      );
-      // A green test means the stored credentials can reach the server, so the
-      // account list is worth (re)fetching - otherwise you'd have to save and
-      // reload the page before the picker had anything in it.
-      if (jfTestResult?.ok) await loadUsers();
-    } catch {
-      jfTestResult = { ok: false, error: "Couldn't reach the backend to run the test." };
-    } finally {
-      jfTesting = false;
-    }
+    jfTestResult = await testConfig<NonNullable<typeof jfTestResult>>(
+      '/api/jellyfin/config/test',
+      { url: jfUrl, apiKey: jfKey || undefined },
+      'jellyfin/config-test'
+    );
+    // A green test means the stored credentials can reach the server, so the
+    // account list is worth (re)fetching - otherwise you'd have to save and
+    // reload the page before the picker had anything in it.
+    if (jfTestResult?.ok) await loadUsers();
+    jfTesting = false;
   }
 
   async function jfSave() {
     jfSaving = true;
     jfSaveMsg = '';
     jfSaveErr = '';
-    try {
-      // A blank URL means "keep the stored one" - enforced SERVER-side, the
-      // same way a blank key is. The old fallback chain here ended at the
-      // hardcoded placeholder, so Save on a form left blank by a failed config
-      // read could overwrite a working address with the default.
-      const res = await apiFetch('/api/jellyfin/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-        // `apiKey: undefined` is the documented "keep the stored key" signal -
-        // the key is never sent to the browser, so a blank box means unchanged.
-        body: JSON.stringify({ url: jfUrl.trim(), apiKey: jfKey || undefined, userId: jfUserId }),
-      }, { label: 'jellyfin/config-save', timeoutMs: QUICK });
-      const data = await res.json();
-      if (res.ok) {
-        jfSaveMsg = 'Saved.';
-        if (jfKey.trim()) {
-          jfKeySet = true;
-          jfKey = '';
-        }
-        // Re-read the stored config: fills a blank URL box back in with what
-        // the server kept, and refreshes the picker now that /users can answer.
-        await loadConfig();
-      } else {
-        jfSaveErr = data?.error ?? 'Save failed.';
+    // A blank URL means "keep the stored one" - enforced SERVER-side, the
+    // same way a blank key is. The old fallback chain here ended at the
+    // hardcoded placeholder, so Save on a form left blank by a failed config
+    // read could overwrite a working address with the default.
+    // `apiKey: undefined` is the documented "keep the stored key" signal -
+    // the key is never sent to the browser, so a blank box means unchanged.
+    const r = await saveConfig('/api/jellyfin/config',
+      { url: jfUrl.trim(), apiKey: jfKey || undefined, userId: jfUserId }, 'jellyfin/config-save');
+    if (r.ok) {
+      jfSaveMsg = 'Saved.';
+      if (jfKey.trim()) {
+        jfKeySet = true;
+        jfKey = '';
       }
-    } catch (e) {
-      jfSaveErr = (e as ApiError)?.unreachable
-        ? "Couldn't reach the backend - nothing was saved."
-        : 'Save failed.';
-    } finally {
-      jfSaving = false;
+      // Re-read the stored config: fills a blank URL box back in with what
+      // the server kept, and refreshes the picker now that /users can answer.
+      await loadConfig();
+    } else {
+      jfSaveErr = r.error ?? 'Save failed.';
     }
+    jfSaving = false;
   }
 
 </script>
@@ -367,7 +362,7 @@
             id="jf-url"
             type="text"
             class="input input-bordered w-full"
-            placeholder="http://192.168.1.2:8096"
+            placeholder={DEFAULT_JF_URL}
             autocomplete="off"
             data-bwignore="true"
             data-1p-ignore="true"
@@ -466,8 +461,9 @@
       <div class="card-body gap-4">
         <h2 class="card-title">Sonarr</h2>
         <p class="text-sm opacity-70">
-          Read-only. Sonarr pulls our Custom List; nothing here can add or delete a series. The
-          API key is stored server-side and never sent to browsers.
+          When the auto-add is switched on in the Sonarr tab, SaltyChart adds new seasonal shows
+          to Sonarr itself, once each. It never deletes or changes a series. The API key is stored
+          server-side and never sent to browsers.
         </p>
 
         {#if snLoadError}

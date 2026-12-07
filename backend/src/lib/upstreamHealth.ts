@@ -29,8 +29,9 @@
  * watches a path whose calls are minutes apart and does not. Same rule as `MODEL_RANK`.
  */
 import prisma from '../db';
-import { alertAdmins, ownerEmail } from './subtitleAlerts';
-import { alertsEnabledFor, inMaintenance, readAlertSettings, resolveRecipients } from './alertSettings';
+import { alertAdmins } from './subtitleAlerts';
+import { inMaintenance, readAlertSettings } from './alertSettings';
+import { setAppConfig } from './appConfig';
 
 export const UPSTREAM_HEALTH_KEY = 'upstreamHealth';
 
@@ -496,12 +497,7 @@ export async function readAll(): Promise<HealthMap> {
 }
 
 async function writeAll(map: HealthMap): Promise<void> {
-  const value = JSON.stringify(map);
-  await prisma.appConfig.upsert({
-    where: { key: UPSTREAM_HEALTH_KEY },
-    update: { value },
-    create: { key: UPSTREAM_HEALTH_KEY, value },
-  });
+  await setAppConfig(UPSTREAM_HEALTH_KEY, JSON.stringify(map));
 }
 
 /**
@@ -628,7 +624,10 @@ function minutesSince(iso: string | null): number {
   return Number.isFinite(ms) ? Math.max(0, Math.round(ms / 60_000)) : 0;
 }
 
-/** The mail. Respects the alert settings; silent services still record. */
+/**
+ * The mail. `alertAdmins` applies the alert settings for this service and kind,
+ * and picks the recipients; silent services still record.
+ */
 async function announce(
   spec: UpstreamSpec,
   kind: 'down' | 'recovered',
@@ -636,29 +635,17 @@ async function announce(
   after: UpstreamRecord,
 ): Promise<void> {
   try {
-    const settings = await readAlertSettings();
-    if (!alertsEnabledFor(settings, spec.id, kind)) {
-      console.log(`[upstream] ${kind} alerts are off for ${spec.id}; not mailing`);
-      return;
-    }
-    // The owner alone by default - not every admin. `resolveRecipients` adds
-    // whatever extra addresses were configured on /admin/status.
-    const owner = ownerEmail(
-      await prisma.user.findMany({
-        where: { isAdmin: true },
-        select: { id: true, email: true, emailVerifiedAt: true },
-      }),
-    );
-    const to = resolveRecipients(settings, owner ? [owner] : []);
-
     const subject =
       kind === 'down' ? `${spec.label} is not responding` : `${spec.label} is working again`;
     const hint = kind === 'down' ? spec.hint?.(after.lastFailReason, after.lastFailStatus) : null;
     // A held mail says so, or "failing for 150 minutes" arriving at 07:30
     // reads as an alert that was slow rather than one that waited on purpose.
     const started = after.failingSince ? new Date(after.failingSince) : null;
-    const heldNote = kind === 'down' && spec.maintenanceAware && started && inMaintenance(settings.maintenance, started)
-      ? `This started during scheduled maintenance (${settings.maintenance.label}), which stops this ` +
+    const maintenance = kind === 'down' && spec.maintenanceAware && started
+      ? (await readAlertSettings()).maintenance
+      : null;
+    const heldNote = maintenance && started && inMaintenance(maintenance, started)
+      ? `This started during scheduled maintenance (${maintenance.label}), which stops this ` +
         "service on purpose, so the mail waited for the window to close. It is still failing now, " +
         'so the maintenance does not explain it.\n\n'
       : '';
@@ -677,7 +664,7 @@ async function announce(
         : `${spec.label} is answering again after ${before.consecutiveFailures} consecutive failures.\n\n` +
           `Last failure was: ${before.lastFailReason ?? 'unknown'}\n\n/admin/status has the details.`;
 
-    await alertAdmins(subject, text, { recipients: async () => to });
+    await alertAdmins(subject, text, { service: { id: spec.id, kind } });
   } catch (err: any) {
     console.warn(`[upstream] could not announce ${spec.id}: ${err?.message ?? err}`);
   }

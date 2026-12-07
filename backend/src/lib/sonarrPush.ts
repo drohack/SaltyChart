@@ -59,6 +59,15 @@ export interface PushRow {
   lastError: string | null;
 }
 
+/**
+ * The `attempts` to store for a try at a show: one more than its stored row,
+ * so a failure retried every day reads as how long it has been failing.
+ * Recording an `alreadyHeld` row is not a try and stores 0.
+ */
+export function nextAttempts(prior: PushRow | undefined): number {
+  return (prior?.attempts ?? 0) + 1;
+}
+
 export type SkipReason =
   /** A terminal row exists. The whole point of the feature. */
   | 'alreadyPushed'

@@ -8,7 +8,6 @@ import {
   isUnaired,
   withAiring,
   needsAttention,
-  NOT_WATCHABLE_CODES,
   watchable,
   type IdentityFacts,
   type SonarrFacts,
@@ -20,6 +19,11 @@ import {
 
 const NOW = Date.UTC(2026, 9, 10);
 const DAY = 86_400_000;
+
+/** The codes a not-watchable row can carry - every one of them broken. */
+const NOT_WATCHABLE_CODES: ReadonlySet<string> = new Set([
+  'noId', 'sonarrRejected', 'addFailed', 'noTvdbId', 'noVideo', 'notInJellyfin', 'notInLibrary', 'noEnglish',
+]);
 
 const facts = (over: Partial<IdentityFacts> = {}): IdentityFacts => ({
   grade: 'map', confirmed: false, rejected: false, pending: false, hasId: true, note: null, ...over,

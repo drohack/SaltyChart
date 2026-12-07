@@ -8,14 +8,19 @@ import type { RecycleOutcome } from '../lib/ytdlpUpdate';
 import path from 'path';
 import crypto from 'crypto';
 import prisma from '../db';
+import { setAppConfig } from '../lib/appConfig';
+import { PYTHON } from '../lib/python';
+import { readCachedSeason } from '../lib/seasonCache';
 import { requireAuth, requireAdmin, AuthRequest } from '../middleware/auth';
 import { isValidSeason, isValidYear, seasonOverride, type Season } from '../lib/validateSeason';
 import { seasonsForSonarr, type SeasonRef } from '../lib/sonarrSelect';
 import { describeBatchSchedule } from '../lib/batchSchedule';
 import {
   buildSubtitleReport,
+  hasSegments,
   isBelowChampion,
   MODEL_RANK,
+  OVERWRITABLE_MODELS,
   CHAMPION,
   type SeasonEntry,
   type SeasonInput,
@@ -27,9 +32,6 @@ const router = Router();
 const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const MAX_CONCURRENT = 2;
 let activeTranslations = 0;
-
-// Use python3 on Linux (Docker), python on Windows
-const PYTHON = process.platform === 'win32' ? 'python' : 'python3';
 
 // ---------------------------------------------------------------------------
 // Persistent daemon management
@@ -56,6 +58,31 @@ function getDaemonScriptPath(): string {
 function getStreamScriptPath(): string {
   return path.resolve(__dirname, '../../scripts/translate_stream.py');
 }
+
+/** Wake any request waiting on this video's translation; it re-reads the cache. */
+function releaseInFlight(videoId: string): void {
+  const inFlight = inFlightTranslations.get(videoId);
+  if (inFlight) {
+    inFlightTranslations.delete(videoId);
+    inFlight.resolve();
+  }
+}
+
+/** Free a daemon-backed stream's registration and its MAX_CONCURRENT slot. */
+function releaseStream(rid: string): void {
+  pendingStreams.delete(rid);
+  activeTranslations = Math.max(0, activeTranslations - 1);
+}
+
+/** A terminal SSE error: the error event, then `done`, then close. */
+function endWithError(res: Response, payload: object): void {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+  res.end();
+}
+
+// Placeholders for OVERWRITABLE_MODELS in the live path's cache write.
+const OVERWRITABLE_IN = OVERWRITABLE_MODELS.map(() => '?').join(', ');
 
 function handleDaemonLine(line: string): void {
   let data: any;
@@ -110,8 +137,7 @@ function handleDaemonLine(line: string): void {
 
   if (payload.done) {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    pendingStreams.delete(rid);
-    activeTranslations = Math.max(0, activeTranslations - 1);
+    releaseStream(rid);
     res.end();
 
     // Save collected segments to cache and resolve in-flight waiters
@@ -121,11 +147,7 @@ function handleDaemonLine(line: string): void {
       // were the full video; the batch produces the complete cached version.
       // Still resolve any in-flight waiters so they fall through and re-translate.
       pendingSegments.delete(rid);
-      const inFlight = inFlightTranslations.get(pending.videoId);
-      if (inFlight) {
-        inFlightTranslations.delete(pending.videoId);
-        inFlight.resolve();
-      }
+      releaseInFlight(pending.videoId);
     } else if (pending) {  // cache even 0-segment results - prevents re-translating silent videos
       pendingSegments.delete(rid);
       const segJson = JSON.stringify(pending.segments);
@@ -135,32 +157,23 @@ function handleDaemonLine(line: string): void {
          ON CONFLICT("videoId") DO UPDATE SET
            "mediaId" = COALESCE(excluded."mediaId", "SubtitleCache"."mediaId"),
            "modelName" = CASE WHEN "SubtitleCache"."modelName" IS NULL
-                              OR "SubtitleCache"."modelName" IN ('tiny', 'base', 'small')
+                              OR "SubtitleCache"."modelName" IN (${OVERWRITABLE_IN})
                          THEN excluded."modelName" ELSE "SubtitleCache"."modelName" END,
            "segments" = CASE WHEN "SubtitleCache"."segments" IS NULL
                               OR "SubtitleCache"."modelName" IS NULL
-                              OR "SubtitleCache"."modelName" IN ('tiny', 'base', 'small')
+                              OR "SubtitleCache"."modelName" IN (${OVERWRITABLE_IN})
                          THEN excluded."segments" ELSE "SubtitleCache"."segments" END`,
         pending.videoId,
         pending.mediaId,
-        segJson
-      ).then(() => {
-        // Resolve any waiters after cache is written
-        const inFlight = inFlightTranslations.get(pending.videoId);
-        if (inFlight) {
-          inFlightTranslations.delete(pending.videoId);
-          inFlight.resolve();
-        }
-      }).catch((err: any) => {
+        segJson,
+        ...OVERWRITABLE_MODELS,
+        ...OVERWRITABLE_MODELS
+      ).catch((err: any) => {
         console.error('[translate/cache] Failed to save segments:', err);
-        // Still resolve waiters even on cache write failure
-        if (pending) {
-          const inFlight = inFlightTranslations.get(pending.videoId);
-          if (inFlight) {
-            inFlightTranslations.delete(pending.videoId);
-            inFlight.resolve();
-          }
-        }
+      }).finally(() => {
+        // Released once the write settles, failed or not: waiters then read the
+        // cache, or find it empty and translate for themselves.
+        releaseInFlight(pending.videoId);
       });
     }
     return;
@@ -169,21 +182,12 @@ function handleDaemonLine(line: string): void {
   if (payload.error) {
     // Terminal: mirror the `done` teardown so an errored translation doesn't
     // hold a MAX_CONCURRENT slot or leave the dedup lock stuck forever.
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-    pendingStreams.delete(rid);
-    activeTranslations = Math.max(0, activeTranslations - 1);
-    res.end();
+    releaseStream(rid);
+    endWithError(res, payload);
 
     const pending = pendingSegments.get(rid);
     pendingSegments.delete(rid);
-    if (pending) {
-      const inFlight = inFlightTranslations.get(pending.videoId);
-      if (inFlight) {
-        inFlightTranslations.delete(pending.videoId);
-        inFlight.resolve();
-      }
-    }
+    if (pending) releaseInFlight(pending.videoId);
     return;
   }
 
@@ -217,9 +221,7 @@ function cleanupDaemon(): void {
 
   for (const [rid, res] of pendingStreams) {
     try {
-      res.write(`data: ${JSON.stringify({ error: 'Translation daemon exited' })}\n\n`);
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
+      endWithError(res, { error: 'Translation daemon exited' });
     } catch (err) {
       console.error('[translate] Failed to flush pending stream on daemon exit:', err);
     }
@@ -308,6 +310,25 @@ function sendCommand(cmd: object): void {
   }
 }
 
+/**
+ * Ask the running daemon for a video's English-CC check. Never rejects: it
+ * resolves with the daemon's answer, `{ error: timeoutError }` after 15 s, or
+ * cleanupDaemon's `{ error: 'Daemon exited' }`. Callers check `daemonReady`.
+ */
+function daemonCheck(videoId: string, timeoutError: string): Promise<any> {
+  const rid = crypto.randomUUID();
+  return new Promise<any>((resolve) => {
+    pendingChecks.set(rid, { resolve });
+    sendCommand({ cmd: 'check', rid, videoId });
+    setTimeout(() => {
+      if (pendingChecks.has(rid)) {
+        pendingChecks.delete(rid);
+        resolve({ error: timeoutError });
+      }
+    }, 15000);
+  });
+}
+
 process.on('SIGTERM', () => {
   if (daemon && !daemon.killed) {
     daemon.kill('SIGTERM');
@@ -393,12 +414,7 @@ router.get('/check-batch', async (req: Request, res: Response) => {
   const runCheck = async (videoId: string) => {
     try {
       if (daemon && daemonReady) {
-        const rid = crypto.randomUUID();
-        const checkResult: any = await new Promise((resolve) => {
-          pendingChecks.set(rid, { resolve });
-          sendCommand({ cmd: 'check', rid, videoId });
-          setTimeout(() => { pendingChecks.delete(rid); resolve({ error: 'timeout' }); }, 15000);
-        });
+        const checkResult = await daemonCheck(videoId, 'timeout');
         // Only a real verdict is written. A failed check (IP block, timeout,
         // package missing) comes back as `hasEnglish: null`, and `null` passes
         // an `!== undefined` test - which is how a transient block used to be
@@ -489,19 +505,7 @@ router.get('/check', async (req: Request, res: Response) => {
   let result: any;
 
   if (daemon && daemonReady) {
-    const rid = crypto.randomUUID();
-    result = await new Promise<any>((resolve) => {
-      pendingChecks.set(rid, { resolve });
-      sendCommand({ cmd: 'check', rid, videoId });
-
-      // Timeout after 15s
-      setTimeout(() => {
-        if (pendingChecks.has(rid)) {
-          pendingChecks.delete(rid);
-          resolve({ error: 'Check timed out' });
-        }
-      }, 15000);
-    });
+    result = await daemonCheck(videoId, 'Check timed out');
   } else {
     // Fallback: standalone spawn (also warms up daemon for next request)
     ensureDaemon().catch((err) => console.error('[translate] daemon warm-up failed:', err));
@@ -559,6 +563,27 @@ router.get('/check', async (req: Request, res: Response) => {
 });
 
 /**
+ * Replay a cached translation over SSE: `{cached: true}`, every segment, then
+ * `done`. Resolves false, having written nothing, when there is no cached
+ * translation. A DB or parse error throws before anything is written.
+ */
+async function serveFromCache(videoId: string, res: Response): Promise<boolean> {
+  const cached: any[] = await prisma.$queryRawUnsafe(
+    `SELECT "segments" FROM "SubtitleCache" WHERE "videoId" = ? LIMIT 1`,
+    videoId
+  );
+  if (cached.length === 0 || !cached[0].segments) return false;
+  const segments = JSON.parse(cached[0].segments);
+  res.write(`data: ${JSON.stringify({ cached: true })}\n\n`);
+  for (const seg of segments) {
+    res.write(`data: ${JSON.stringify(seg)}\n\n`);
+  }
+  res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+  res.end();
+  return true;
+}
+
+/**
  * GET /stream?videoId=xxx&mediaId=yyy
  * SSE endpoint that streams translated subtitle segments.
  * - Cache hit: sends {cached: true} then all segments instantly from DB
@@ -586,21 +611,8 @@ router.get('/stream', async (req: Request, res: Response) => {
   res.write(':ok\n\n');
 
   try {
-    const cached: any[] = await prisma.$queryRawUnsafe(
-      `SELECT "segments" FROM "SubtitleCache" WHERE "videoId" = ? LIMIT 1`,
-      videoId
-    );
-    if (cached.length > 0 && cached[0].segments) {
-      const segments = JSON.parse(cached[0].segments);
-      // Stream cached segments immediately - no daemon needed
-      res.write(`data: ${JSON.stringify({ cached: true })}\n\n`);
-      for (const seg of segments) {
-        res.write(`data: ${JSON.stringify(seg)}\n\n`);
-      }
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
-      return;
-    }
+    // Stream cached segments immediately - no daemon needed
+    if (await serveFromCache(videoId, res)) return;
   } catch (err) {
     console.error('[translate/cache] Stream lookup failed:', err);
   }
@@ -610,21 +622,7 @@ router.get('/stream', async (req: Request, res: Response) => {
   if (inFlight) {
     try {
       await inFlight.promise;
-      // Translation finished - serve from cache
-      const cached: any[] = await prisma.$queryRawUnsafe(
-        `SELECT "segments" FROM "SubtitleCache" WHERE "videoId" = ? LIMIT 1`,
-        videoId
-      );
-      if (cached.length > 0 && cached[0].segments) {
-        const segments = JSON.parse(cached[0].segments);
-        res.write(`data: ${JSON.stringify({ cached: true })}\n\n`);
-        for (const seg of segments) {
-          res.write(`data: ${JSON.stringify(seg)}\n\n`);
-        }
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-        res.end();
-        return;
-      }
+      if (await serveFromCache(videoId, res)) return;
     } catch (err) {
       console.error('[translate] in-flight wait failed; falling through to re-translate:', err);
     }
@@ -640,17 +638,13 @@ router.get('/stream', async (req: Request, res: Response) => {
   // a failure. Duration and reasoning: BOT_WALL_HOLD_MS in lib/downloadHealth.ts.
   const hold = await shouldHoldDownloads();
   if (hold.hold) {
-    res.write(`data: ${JSON.stringify({ error: 'YouTube rate-limited this server, try again later', holdUntil: hold.until })}\n\n`);
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-    res.end();
+    endWithError(res, { error: 'YouTube rate-limited this server, try again later', holdUntil: hold.until });
     return;
   }
 
   // Cache miss - translate via daemon
   if (activeTranslations >= MAX_CONCURRENT) {
-    res.write(`data: ${JSON.stringify({ error: 'Server busy, try again shortly' })}\n\n`);
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-    res.end();
+    endWithError(res, { error: 'Server busy, try again shortly' });
     return;
   }
   activeTranslations++;
@@ -668,9 +662,7 @@ router.get('/stream', async (req: Request, res: Response) => {
     activeTranslations = Math.max(0, activeTranslations - 1);
     inFlightTranslations.delete(videoId);
     inFlightResolve!();
-    res.write(`data: ${JSON.stringify({ error: 'Failed to start translation daemon' })}\n\n`);
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-    res.end();
+    endWithError(res, { error: 'Failed to start translation daemon' });
     return;
   }
 
@@ -684,16 +676,11 @@ router.get('/stream', async (req: Request, res: Response) => {
   // Client disconnected: cancel the request in the daemon
   req.on('close', () => {
     if (pendingStreams.has(rid)) {
-      pendingStreams.delete(rid);
+      releaseStream(rid);
       pendingSegments.delete(rid);
-      activeTranslations = Math.max(0, activeTranslations - 1);
       sendCommand({ cmd: 'cancel', rid });
       // Resolve in-flight waiters (they'll find no cache and fall through)
-      const flight = inFlightTranslations.get(videoId);
-      if (flight) {
-        inFlightTranslations.delete(videoId);
-        flight.resolve();
-      }
+      releaseInFlight(videoId);
     }
   });
 });
@@ -951,11 +938,7 @@ async function persistBatchRun(code: number | null): Promise<void> {
     tail: batchStatus.log.slice(-20),
   };
   try {
-    await prisma.appConfig.upsert({
-      where: { key: BATCH_RUN_KEY },
-      update: { value: JSON.stringify(run) },
-      create: { key: BATCH_RUN_KEY, value: JSON.stringify(run) },
-    });
+    await setAppConfig(BATCH_RUN_KEY, JSON.stringify(run));
   } catch (err) {
     // Losing the record must never take the process down - the batch itself
     // already succeeded or failed on its own terms.
@@ -997,12 +980,7 @@ const BATCH_STARTED_KEY = 'subtitleBatchStartedAt';
 
 /** Stamp a scheduled batch as started. Throws on a write failure - see the caller. */
 export async function recordBatchStarted(now: Date): Promise<void> {
-  const value = now.toISOString();
-  await prisma.appConfig.upsert({
-    where: { key: BATCH_STARTED_KEY },
-    update: { value },
-    create: { key: BATCH_STARTED_KEY, value },
-  });
+  await setAppConfig(BATCH_STARTED_KEY, now.toISOString());
 }
 
 /**
@@ -1019,16 +997,24 @@ export async function readBatchStartedAt(): Promise<string | null> {
   return row?.value || null;
 }
 
-/** The last completed run, or null. A corrupt row parses to null, never throws. */
-async function readPersistedBatchRun(): Promise<PersistedBatchRun | null> {
+/**
+ * A JSON object stored in `AppConfig`, or null. Display-only: a missing, failed
+ * or corrupt read is null and never throws.
+ */
+async function readJsonConfig<T>(key: string): Promise<T | null> {
   try {
-    const row = await prisma.appConfig.findUnique({ where: { key: BATCH_RUN_KEY } });
+    const row = await prisma.appConfig.findUnique({ where: { key } });
     if (!row?.value) return null;
     const parsed = JSON.parse(row.value);
-    return parsed && typeof parsed === 'object' ? (parsed as PersistedBatchRun) : null;
+    return parsed && typeof parsed === 'object' ? (parsed as T) : null;
   } catch {
     return null;
   }
+}
+
+/** The last completed run, or null. A corrupt row parses to null, never throws. */
+function readPersistedBatchRun(): Promise<PersistedBatchRun | null> {
+  return readJsonConfig<PersistedBatchRun>(BATCH_RUN_KEY);
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,11 +1077,7 @@ router.post('/local-run', express.json({ limit: '64kb' }), requireAuth, requireA
     aborted: b.aborted === true,
   };
   try {
-    await prisma.appConfig.upsert({
-      where: { key: LOCAL_RUN_KEY },
-      update: { value: JSON.stringify(run) },
-      create: { key: LOCAL_RUN_KEY, value: JSON.stringify(run) },
-    });
+    await setAppConfig(LOCAL_RUN_KEY, JSON.stringify(run));
   } catch (err) {
     console.error('[translate/local-run] could not persist the run report:', err);
     return res.status(500).json({ error: 'Could not store the run report', code: 'SERVER_ERROR' });
@@ -1117,15 +1099,8 @@ router.post('/local-run', express.json({ limit: '64kb' }), requireAuth, requireA
 });
 
 /** The last report, or null. A corrupt row parses to null, never throws. */
-async function readPersistedLocalRun(): Promise<PersistedLocalRun | null> {
-  try {
-    const row = await prisma.appConfig.findUnique({ where: { key: LOCAL_RUN_KEY } });
-    if (!row?.value) return null;
-    const parsed = JSON.parse(row.value);
-    return parsed && typeof parsed === 'object' ? (parsed as PersistedLocalRun) : null;
-  } catch {
-    return null;
-  }
+function readPersistedLocalRun(): Promise<PersistedLocalRun | null> {
+  return readJsonConfig<PersistedLocalRun>(LOCAL_RUN_KEY);
 }
 
 /**
@@ -1156,11 +1131,7 @@ export async function checkLocalRunSilence(): Promise<void> {
     // Stamp first, then mail: if the mail fails we would rather stay quiet than
     // re-alert every day, and the log line below is loud regardless.
     const stamped: PersistedLocalRun = { ...run!, silentAlertedAt: new Date().toISOString() };
-    await prisma.appConfig.upsert({
-      where: { key: LOCAL_RUN_KEY },
-      update: { value: JSON.stringify(stamped) },
-      create: { key: LOCAL_RUN_KEY, value: JSON.stringify(stamped) },
-    });
+    await setAppConfig(LOCAL_RUN_KEY, JSON.stringify(stamped));
     console.warn(`[translate/local-run] the Sunday GPU run has not reported since ${run!.reportedAt}`);
     void alertAdmins(
       'Sunday subtitle run has not reported',
@@ -1198,41 +1169,6 @@ function bool(v: unknown): boolean | null {
 function iso(v: unknown): string | null {
   if (v === null || v === undefined) return null;
   return v instanceof Date ? v.toISOString() : String(v);
-}
-
-/**
- * One cached season, and whether it was cached at all.
- *
- * **Reads the `''` format key**, the unfiltered season. The `'TV'` row would
- * silently drop every TV_SHORT - the same trap `routes/sonarr.ts` documents.
- *
- * `cached: false` (no row) is deliberately distinct from a row holding `[]`.
- * The second means "we asked and there is nothing yet"; only the first means we
- * never asked, and the page must not render them the same way.
- */
-async function readCachedSeasonEntries(
-  ref: SeasonRef
-): Promise<{ cached: boolean; entries: SeasonEntry[] }> {
-  const rows = (await prisma.$queryRawUnsafe(
-    `SELECT data
-       FROM   "SeasonCache"
-       WHERE  season = ?
-       AND    year   = ?
-       AND    format = ?
-       LIMIT  1`,
-    ref.season,
-    ref.year,
-    ''
-  )) as Array<{ data: string }>;
-
-  if (rows.length === 0) return { cached: false, entries: [] };
-  try {
-    const parsed = JSON.parse(rows[0].data);
-    return { cached: true, entries: Array.isArray(parsed) ? parsed : [] };
-  } catch {
-    console.warn(`[translate/report] unparseable SeasonCache row for ${ref.season} ${ref.year}`);
-    return { cached: true, entries: [] };
-  }
 }
 
 /**
@@ -1288,8 +1224,8 @@ router.get('/report', requireAuth, requireAdmin, async (req: AuthRequest, res: R
 
     const seasonInputs: SeasonInput[] = [];
     for (const ref of refs) {
-      const { cached, entries } = await readCachedSeasonEntries(ref);
-      seasonInputs.push({ season: ref.season, year: ref.year, cached, entries });
+      const { cached, entries } = await readCachedSeason(ref.season, ref.year, 'translate/report');
+      seasonInputs.push({ season: ref.season, year: ref.year, cached, entries: entries as SeasonEntry[] });
     }
     const report = buildSubtitleReport(seasonInputs, byVideoId);
 
@@ -1303,13 +1239,16 @@ router.get('/report', requireAuth, requireAdmin, async (req: AuthRequest, res: R
     let ourSubsOff = 0;
     let newestAt: string | null = null;
     let lastChampionUploadAt: string | null = null;
+    // Derived from the same ladder the upload path uses, so "needs redoing" here
+    // and "will be upgraded" there can never disagree.
+    let belowChampion = 0;
 
     for (const row of byVideoId.values()) {
-      const hasSegments = row.segmentCount !== null && row.segmentCount > 0;
-      if (hasSegments) {
+      if (hasSegments(row)) {
         translated++;
         const model = row.modelName ?? 'unknown';
         byModel[model] = (byModel[model] ?? 0) + 1;
+        if (isBelowChampion(row.modelName)) belowChampion++;
         if (row.modelName === CHAMPION && row.createdAt && (!lastChampionUploadAt || row.createdAt > lastChampionUploadAt)) {
           lastChampionUploadAt = row.createdAt;
         }
@@ -1319,12 +1258,6 @@ router.get('/report', requireAuth, requireAdmin, async (req: AuthRequest, res: R
       if (row.subtitlesDisabled) ourSubsOff++;
       if (row.createdAt && (!newestAt || row.createdAt > newestAt)) newestAt = row.createdAt;
     }
-
-    // Derived from the same ladder the upload path uses, so "needs redoing" here
-    // and "will be upgraded" there can never disagree.
-    const belowChampion = Object.entries(byModel)
-      .filter(([model]) => isBelowChampion(model === 'unknown' ? null : model))
-      .reduce((sum, [, n]) => sum + n, 0);
 
     // Is the download path working? Cheap (one AppConfig row) and the whole
     // reason it is on this page: the 2026-09 outage was invisible for months

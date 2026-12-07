@@ -1,7 +1,9 @@
 import axios, { AxiosInstance } from 'axios';
 import { recordUpstream } from './upstreamHealth';
 import prisma from '../db';
+import { errorSummary } from './safeError';
 import type { SonarrEpisodeLite } from './libraryAudit';
+import type { Orphan } from './sonarrPush';
 
 // ---------------------------------------------------------------------------
 // Sonarr client: every read we need, and exactly one write.
@@ -212,9 +214,7 @@ export function clearSonarrConfigCache(): void {
  * shape, same reason.
  */
 export function sonarrErrorInfo(err: any): string {
-  const status = err?.response?.status;
-  const parts = [err?.code, status ? `HTTP ${status}` : null, err?.message].filter(Boolean);
-  return parts.length ? parts.join(' ') : String(err);
+  return errorSummary(err);
 }
 
 /**
@@ -222,7 +222,10 @@ export function sonarrErrorInfo(err: any): string {
  * a few thousand series and `/series` returns all of them in one response.
  * Nothing here is ever on a viewer's request path.
  */
-function sonarrAxios(cfg: SonarrConfig): AxiosInstance {
+function sonarrAxios(
+  cfg: Pick<SonarrConfig, 'url' | 'apiKey'>,
+  { record = true }: { record?: boolean } = {},
+): AxiosInstance {
   const client = axios.create({
     baseURL: cfg.url,
     timeout: 15_000,
@@ -231,8 +234,9 @@ function sonarrAxios(cfg: SonarrConfig): AxiosInstance {
   // One interceptor covers every call in this file. Most of them already
   // degrade to `null` or `{ ok: false }` so their callers can carry on, which
   // is right - but it also means an unreachable Sonarr leaves no trace anywhere
-  // an admin looks. This is that trace.
-  client.interceptors.response.use(
+  // an admin looks. This is that trace. `record: false` is for the status
+  // probe, which records its own result once.
+  if (record) client.interceptors.response.use(
     (res) => {
       void recordUpstream('sonarr', true);
       return res;
@@ -324,13 +328,15 @@ export async function sonarrTags(cfg: SonarrConfig): Promise<SonarrTag[] | null>
  * key works rather than merely that something answered on the port.
  */
 export async function testSonarr(
-  cfg: SonarrConfig
-): Promise<{ ok: boolean; version?: string; error?: string }> {
+  cfg: Pick<SonarrConfig, 'url' | 'apiKey'>,
+  opts: { record?: boolean } = {},
+): Promise<{ ok: boolean; version?: string; error?: string; status?: number }> {
   try {
-    const { data } = await sonarrAxios(cfg).get('/api/v3/system/status');
+    const { data } = await sonarrAxios(cfg, opts).get('/api/v3/system/status');
     return { ok: true, version: typeof data?.version === 'string' ? data.version : undefined };
-  } catch (err) {
-    return { ok: false, error: sonarrErrorInfo(err) };
+  } catch (err: any) {
+    const status = err?.response?.status;
+    return { ok: false, error: sonarrErrorInfo(err), ...(typeof status === 'number' ? { status } : {}) };
   }
 }
 
@@ -444,6 +450,90 @@ export async function sonarrEpisodesWithFiles(
 export const SONARR_SNAPSHOT_KEY = 'sonarrSnapshotStatus';
 
 /**
+ * The last snapshot's outcome, and the Sonarr-side facts it observed.
+ *
+ * The ids are cached here on purpose. `/api/v3/series` returns this
+ * deployment's whole library - **2,324 series, measured at 14.7 s** - and the
+ * report used to call it on every page load, which meant opening the admin page
+ * pulled the entire Sonarr library and then lost a race against its own 15 s
+ * client timeout. The page now reads what the hourly snapshot already fetched
+ * and says how old it is, with *Run snapshot now* to refresh. Same instinct as
+ * every other upstream answer in this app: cache it, show its age, never make
+ * someone wait on it.
+ */
+export interface SnapshotStatus {
+  at: string;
+  ok: boolean;
+  seriesCount: number;
+  error?: string;
+  /** Why a run deliberately changed nothing, when it did. */
+  skipped?: string;
+  /** tvdbIds Sonarr held at snapshot time. */
+  heldIds?: number[];
+  /** tvdbIds on Sonarr's Import List Exclusions. */
+  excludedIds?: number[];
+  /** Held tvdbIds carrying the MARKER tag - i.e. ones that are ours. */
+  taggedIds?: number[];
+  /** How many carry ANY applied tag. Only ever a comparison, never ownership. */
+  taggedAnyCount?: number;
+  orphans?: Orphan[];
+  /**
+   * The marker-tagged series themselves, for the library check
+   * (`lib/libraryCheck.ts`), so it never has to pull the 2,400-series library
+   * to find out which ones are ours.
+   */
+  ours?: OurSeriesSnapshot[];
+  /**
+   * Held series the current/next season's entries point at that we did NOT
+   * add - sequels and hand-added shows. Audited too, so the English column on
+   * /admin/sonarr covers every row Sonarr holds, not only marker-tagged ones.
+   * Never used to decide ownership; that stays the marker's job.
+   */
+  seasonHeld?: OurSeriesSnapshot[];
+  /** Quality profiles, so the report can name the configured one and say whether it upgrades. */
+  profiles?: SonarrQualityProfile[];
+}
+
+export async function readSnapshotStatus(): Promise<SnapshotStatus | null> {
+  const row = await prisma.appConfig.findUnique({ where: { key: SONARR_SNAPSHOT_KEY } });
+  if (!row?.value) return null;
+  try {
+    return JSON.parse(row.value) as SnapshotStatus;
+  } catch {
+    return null;   // a corrupt row reads as "never ran", never as a throw
+  }
+}
+
+/**
+ * The snapshot's ids as the push plan and the report read them.
+ *
+ * `observed` is "we have a trustworthy observation", NOT "Sonarr is up right
+ * now": a failed or skipped snapshot records no held set, and without one every
+ * series in the library would look like a new candidate.
+ */
+export function snapshotView(status: SnapshotStatus | null): {
+  observed: boolean;
+  held: Set<number>;
+  excluded: Set<number>;
+  tagged: Set<number>;
+} {
+  return {
+    observed: !!status?.ok && Array.isArray(status?.heldIds),
+    held: new Set(status?.heldIds ?? []),
+    excluded: new Set(status?.excludedIds ?? []),
+    tagged: new Set(status?.taggedIds ?? []),
+  };
+}
+
+/**
+ * Ours plus the season's held series we did not add (`seasonHeld`), so the
+ * English column covers every row Sonarr holds. Not deduped.
+ */
+export function snapshotSeries(status: SnapshotStatus | null): OurSeriesSnapshot[] {
+  return [...(status?.ours ?? []), ...(status?.seasonHeld ?? [])];
+}
+
+/**
  * The series the library check audits, as the last snapshot recorded them: the
  * marker-tagged ones we added, plus held series the current seasons point at.
  *
@@ -454,17 +544,13 @@ export const SONARR_SNAPSHOT_KEY = 'sonarrSnapshotStatus';
  * "we added nothing".
  */
 export async function readSnapshotOurs(): Promise<OurSeriesSnapshot[] | null> {
-  const row = await prisma.appConfig.findUnique({ where: { key: SONARR_SNAPSHOT_KEY } });
-  if (!row?.value) return null;
+  const status = await readSnapshotStatus();
+  if (!Array.isArray(status?.ours)) return null;
   try {
-    const parsed = JSON.parse(row.value);
-    if (!Array.isArray(parsed?.ours)) return null;
-    // Ours plus the season's held series we did not add (`seasonHeld`), so the
-    // English column covers every row Sonarr holds. Deduped by Sonarr id.
-    const all = [...(parsed.ours as OurSeriesSnapshot[]), ...((parsed.seasonHeld ?? []) as OurSeriesSnapshot[])];
-    return [...new Map(all.map((s) => [s.sonarrId, s])).values()];
+    // Deduped by Sonarr id.
+    return [...new Map(snapshotSeries(status).map((s) => [s.sonarrId, s])).values()];
   } catch {
-    return null;
+    return null;   // a malformed `seasonHeld` reads as "not recorded", never as a throw
   }
 }
 

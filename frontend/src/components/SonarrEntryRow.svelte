@@ -2,55 +2,27 @@
   /**
    * One /admin/sonarr row, shared by the season tables and the "Not auto-added"
    * section so both read identically - same columns, same badge, same reason.
-   * Ten cells, matching the page's one `<colgroup>`; flow 28 counts them.
+   * Ten cells, matching `SonarrEntryTable`'s `<colgroup>`; flow 28 counts them.
    */
   import { createEventDispatcher } from 'svelte';
   import ExternalIdLink from './ExternalIdLink.svelte';
   import StatusBadge from './StatusBadge.svelte';
   import AirDate from './AirDate.svelte';
-  import { LEVEL, type EntryStatus } from '../lib/entryStatus';
+  import { LEVEL, fixesByMatch, matchingHref } from '../lib/entryStatus';
+  import type { EntryRow } from '../lib/sonarrReport';
 
-  export let row: {
-    kind: 'proposed' | 'rejected';
-    anilistId: number | null;
-    tvdbId: number | null;
-    title: string | null;
-    format: string | null;
-    status: EntryStatus;
-    startDate: { year?: number | null; month?: number | null; day?: number | null } | null;
-    season: string | null;
-    year: number | null;
-    cover: string | null;
-    episodes: number | null;
-    english?: { label: string; ok: boolean } | null;
-    listedBy?: number;
-    monitor?: 'firstSeason' | 'lastSeason';
-    wantedBy?: 'rules' | 'list' | 'include' | null;
-    onMyList?: boolean;
-    reason?: string;
-    unverified: boolean;
-    outlier?: boolean;
-    offset?: number;
-    airing?: string | null;
-  };
+  export let row: EntryRow;
   /** Disables the Include button while a request is in flight. */
   export let busy = false;
 
   const dispatch = createEventDispatcher<{ include: typeof row }>();
 
-  /** Problems fixed by correcting the match - those rows link to /admin/matching. */
-  const MATCH_CODES = new Set([
-    'noId', 'guess', 'ambiguous', 'titleOnly', 'unconfirmedAuto', 'viewerPick',
-    'sonarrRejected', 'noTvdbId', 'unverifiedListed', 'unverifiedMatch', 'duplicateTvdbId',
-  ]);
-
-  $: codes = [row.status.code, ...(row.status.also ?? []).map((a) => a.code)];
-  $: fixOnMatching = row.status.level !== 'ok' && codes.some((c) => MATCH_CODES.has(c));
+  $: fixOnMatching = fixesByMatch(row.status);
   // Not on a row waiting for its air date (it joins by itself) or one with no
   // usable TVDB id - an Include cannot add a show Sonarr cannot look up.
   $: canInclude = row.kind === 'rejected' && !!row.anilistId
     && !['outsideAirWindow', 'noUsableTvdbId', 'duplicateTvdbId'].includes(row.reason ?? '');
-  $: matchingHref = row.season && row.year ? `/admin/matching?season=${row.season}&year=${row.year}` : '/admin/matching';
+  $: fixHref = matchingHref(row.season, row.year);
 </script>
 
 <tr data-entry-row data-level={row.status.level} data-anilist={row.anilistId ?? ''}>
@@ -100,7 +72,7 @@
   <td class="whitespace-nowrap">
     <div class="flex flex-col items-start gap-1">
       {#if fixOnMatching}
-        <a class="link link-primary text-xs" href={matchingHref} data-fix-match>Fix match</a>
+        <a class="link link-primary text-xs" href={fixHref} data-fix-match>Fix match</a>
       {/if}
       {#if canInclude}
         <!-- An unverified identity gets a different label AND a confirm. The

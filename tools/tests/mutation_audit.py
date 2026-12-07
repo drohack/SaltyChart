@@ -173,6 +173,7 @@ T_SUBS = PY + [str(TESTS / "test_subtitle_paths.py")]
 T_STATUS = PY + [str(TESTS / "test_status_page.py")]
 T_LOCALRUN = PY + [str(TESTS / "test_local_run_report.py")]
 T_SONARR = PY + [str(TESTS / "test_sonarr.py")]
+T_SEASONSRC = PY + [str(TESTS / "test_season_source.py")]
 
 MUTATIONS: list[Mutation] = [
     Mutation(
@@ -846,13 +847,12 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="Compare's share can no longer resolve toJpeg",
-        path="frontend/src/pages/Compare.svelte",
-        # The same mutation the Home share row uses, on the OTHER share function.
-        # CLAUDE.md names both as brittle and says to verify them by hand; only
-        # `shareMyList` was ever automated, so this half failed silently inside
-        # its own try/catch with nothing watching.
-        find="      const toJpeg = (mod.toJpeg ?? mod.default?.toJpeg) as (",
-        replace="      const toJpeg = (mod.nope ?? mod.default?.nope) as (  /* mutation */",
+        path="frontend/src/lib/shareImage.ts",
+        # The same mutation as the Home share row - both share buttons render
+        # through this helper - graded by Compare's own flow. Share fails
+        # silently inside a try/catch, so each caller needs a flow watching it.
+        find="    const toJpeg = (mod.toJpeg ?? mod.default?.toJpeg) as (",
+        replace="    const toJpeg = (mod.nope ?? mod.default?.nope) as (  /* mutation */",
         flows=("compare share image",),
         test=T_UI,
         expect="Compare share produced nothing",
@@ -1273,14 +1273,13 @@ MUTATIONS: list[Mutation] = [
                "worth of series to Sonarr on its own",
     ),
     Mutation(
-        name="the admin gate comes off the Sonarr report",
+        name="the admin gate comes off the Sonarr router",
         path=BACKEND_SONARR_ROUTE,
-        # This router serves exactly ONE public route. /report carries what
-        # Sonarr holds and excludes, which is not a viewer's business - and a
-        # public router that grows admin data is precisely the trap the file's
-        # docstring warns about.
-        find="router.get('/report', requireAuth, requireAdmin, async (req, res) => {",
-        replace="router.get('/report', async (req, res) => { /* mutation */",
+        # One `router.use` gates every route here. /report carries what Sonarr
+        # holds and excludes, which is not a viewer's business, and /push
+        # starts downloads.
+        find="router.use(requireAuth, requireAdmin);",
+        replace="/* mutation: router.use(requireAuth, requireAdmin); */",
         test=T_SONARR,
         expect="expected 401 unauthenticated",
         guards="the whole Sonarr library and exclusion list are served to anyone "
@@ -2357,9 +2356,9 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         name="share-as-image can no longer resolve toJpeg",
-        path="frontend/src/components/WatchListSidebar.svelte",
-        find="      const toJpeg = (domToImageMod.toJpeg ?? domToImageMod.default?.toJpeg) as (",
-        replace="      const toJpeg = (domToImageMod.nope ?? domToImageMod.default?.nope) as (",
+        path="frontend/src/lib/shareImage.ts",
+        find="    const toJpeg = (mod.toJpeg ?? mod.default?.toJpeg) as (",
+        replace="    const toJpeg = (mod.nope ?? mod.default?.nope) as (  /* mutation */",
         flows=("share as image",),
         test=T_UI,
         expect="Share produced nothing",
@@ -2615,8 +2614,8 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="click-to-add cannot put a show last",
         path="frontend/src/components/WatchListSidebar.svelte",
-        find="  $: showLast = clickToAdd || (placingId != null && list.some((it) => it.id === placingId));",
-        replace="  $: showLast = placingId != null && list.some((it) => it.id === placingId);",
+        find="  $: showLast = clickToAdd || placingInList;",
+        replace="  $: showLast = placingInList;",
         flows=("popup live name",),
         test=T_UI,
         expect="click-to-add offers no place to put the show last",
@@ -3021,8 +3020,8 @@ MUTATIONS: list[Mutation] = [
         # A brand-new account has no preferences, so "the server wins" - right for a
         # login on a new device - hands the user defaults nobody picked, and the
         # stored copy then disagrees with the server permanently.
-        find="        body: JSON.stringify(get(options))",
-        replace="        body: JSON.stringify({}) /* mutation */",
+        find="      const saved = await putOptions(data.token, get(options));",
+        replace="      const saved = await putOptions(data.token, {} as any); /* mutation */",
         flows=("theme survives signup",),
         test=T_UI,
         expect="did not survive signing up",
@@ -4433,6 +4432,127 @@ MUTATIONS: list[Mutation] = [
         test=T_UNIT,
         expect="the probe's own fetch recorded the failure",
         guards="every AniList probe counting twice in the health record",
+    ),
+    Mutation(
+        name="Options stops loading the account when it opens",
+        path="frontend/src/components/OptionsModal.svelte",
+        # The Account section renders only once loadAccount() answers. This call
+        # left with an unrelated control once, and the section was gone for
+        # every user with nothing failing.
+        find="    if ($authToken) loadAccount();\n    if (accountRequested) {",
+        replace="    /* mutation */\n    if (accountRequested) {",
+        flows=("options account section",),
+        test=T_UI,
+        expect="Options opened without the Account section",
+        guards="nobody can add a recovery email or change their password from Options",
+    ),
+    Mutation(
+        name="the batch scripts' season list comes back empty",
+        path="backend/scripts/translate_stream.py",
+        find="            return data if isinstance(data, list) else []",
+        replace="            return [] /* mutation */",
+        test=T_SEASONSRC,
+        expect="the same entries, in the same order",
+        guards="the subtitle batches translate nothing, reporting an empty season",
+    ),
+    Mutation(
+        name="a Sonarr retry stores 1 attempt again",
+        path="backend/src/lib/sonarrPush.ts",
+        find="  return (prior?.attempts ?? 0) + 1;",
+        replace="  return 1; /* mutation */",
+        test=T_UNIT,
+        expect="instead of counting to 3",
+        guards="a show failing to add every day reads as tried once",
+    ),
+    Mutation(
+        name="the skyhook probe records through its client too",
+        path="backend/src/lib/skyhookIdentity.ts",
+        # The probe loop records the result once, with its status. Recording in
+        # the client as well counted each failed check twice, and the loop's
+        # record then wiped the client's 403.
+        find="encodeURIComponent(term)}`, { record: false });",
+        replace="encodeURIComponent(term)}`); /* mutation */",
+        test=T_UNIT,
+        expect="each check is recorded twice",
+        guards="a skyhook outage confirmed at twice the real failure count, without "
+               "the 403 that names a block",
+    ),
+    Mutation(
+        name="testSonarr drops the HTTP status",
+        path="backend/src/lib/sonarrApi.ts",
+        find="    return { ok: false, error: sonarrErrorInfo(err), ...(typeof status === 'number' ? { status } : {}) };",
+        replace="    return { ok: false, error: sonarrErrorInfo(err) }; /* mutation */",
+        test=T_UNIT,
+        expect="came back without its 401",
+        guards="a refused Sonarr key shows on /admin/status with no status code",
+    ),
+    Mutation(
+        name="a fresh saved film index is refetched on every restart",
+        path="backend/src/lib/jellyfinFilmIndex.ts",
+        find="            ? { byTmdb: saved.byTmdb, expires: saved.at + FILM_TTL_MS }",
+        replace="            ? { byTmdb: saved.byTmdb, expires: 0 } /* mutation */",
+        test=T_UNIT,
+        expect="was refetched on restart",
+        guards="every restart re-lists the whole film library from Jellyfin",
+    ),
+    Mutation(
+        name="a later series sharing a TVDB id wins the index",
+        path="backend/src/lib/animeMatch.ts",
+        find="    if (s.tvdbId && !byTvdb.has(String(s.tvdbId))) byTvdb.set(String(s.tvdbId), s);",
+        replace="    if (s.tvdbId) byTvdb.set(String(s.tvdbId), s); /* mutation */",
+        test=T_UNIT,
+        expect="replaced the first",
+        guards="the admin lookup names a different series than the one Watch plays",
+    ),
+    Mutation(
+        name="alert recipients get their own looser address check",
+        path="backend/src/lib/alertSettings.ts",
+        find="  return v.length <= MAX_ADDRESS_LEN && looksLikeEmail(v);",
+        replace="  return v.length <= MAX_ADDRESS_LEN && v.includes('@'); /* mutation */",
+        test=T_UNIT,
+        expect="the account email check rejects",
+        guards="the alert list stores addresses the account email box refuses",
+    ),
+    Mutation(
+        name="Rank it saves its order outside the move queue again",
+        path="frontend/src/pages/Randomize.svelte",
+        # Sent around the queue, Rank it's order can land before a move's save
+        # that is still out, and the move's older order then wins.
+        find="          rankSaves.queue({ season, year, ids: idOrder });\n          await rankSaves.flush();",
+        replace="          await sendRankSave({ season, year, ids: idOrder }); /* mutation */",
+        flows=("rank it keeps a move",),
+        test=T_UI,
+        expect="two watched shows share a rank on the server",
+        guards="a Watched move made just before Rank it is undone on the next reload",
+    ),
+    Mutation(
+        name="the no-match row on /admin/users spans a fixed 8 columns again",
+        path="frontend/src/pages/AdminUsers.svelte",
+        find="<td colspan={COLUMNS.length + 4} class=",
+        replace="<td colspan=\"8\" class=",
+        flows=("admin users page",),
+        test=T_UI,
+        expect="the 'No account matches' row spans",
+        guards="the empty-filter row stops a column short of the table",
+    ),
+    Mutation(
+        name="clearing Compare's second user keeps their rows",
+        path="frontend/src/pages/Compare.svelte",
+        find="      listB = null;\n      otherLoading = false;\n      return;",
+        replace="      /* mutation */\n      otherLoading = false;\n      return;",
+        flows=("compare 2 users",),
+        test=T_UI,
+        expect="rank after the second user was cleared",
+        guards="after clearing the second user, Compare keeps showing their ranks",
+    ),
+    Mutation(
+        name="the film list is asked for without the playback account",
+        path="backend/src/lib/jellyfinFilmIndex.ts",
+        find="      ...(userId ? { userId } : {}),\n      includeItemTypes: [BaseItemKind.Movie],",
+        replace="      includeItemTypes: [BaseItemKind.Movie], /* mutation */",
+        test=T_UNIT,
+        expect="fetched without the playback account",
+        guards="films Jellyfin lists as collection folders go missing from the index",
     ),
 ]
 

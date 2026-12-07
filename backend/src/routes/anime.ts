@@ -13,7 +13,8 @@ const router = Router();
 // couple of hundred kilobytes at most -> memory footprint is negligible.
 // The default ttl matches the DB row's; a copy seeded from an aging DB row gets
 // only that row's *remaining* freshness (see the memory.set below).
-const memory = new LRUCache<string, any[]>({ max: 20, ttl: 6 * 60 * 60 * 1000 });
+const SEASON_TTL_SECONDS = 6 * 60 * 60;
+const memory = new LRUCache<string, any[]>({ max: 20, ttl: SEASON_TTL_SECONDS * 1000 });
 
 /**
  * What AniList last told us about our budget, and which keys are locked out.
@@ -317,8 +318,6 @@ async function fetchSeasonFromAniList(query: string, baseVariables: Record<strin
 // for the same season await one shared AniList chain.
 const inflight = new Map<string, Promise<any[]>>();
 
-const SEASON_TTL_SECONDS = 6 * 60 * 60;
-
 /** AniList's `MediaFormat` enum - the only values `?format=` may carry. */
 const ANILIST_FORMATS = new Set(['TV', 'TV_SHORT', 'MOVIE', 'SPECIAL', 'OVA', 'ONA', 'MUSIC']);
 
@@ -473,16 +472,15 @@ router.get('/', async (req, res) => {
     //
     // Upstream load beyond that is handled where it belongs: by the observed
     // budget and the per-key cooldown above, both of which survive a restart.
-    const ttlSeconds = SEASON_TTL_SECONDS;
     if (cached.length) {
       const currentEpoch = Math.floor(Date.now() / 1000);
       const ageSeconds = currentEpoch - Number(cached[0].updatedEpoch);
       const data = JSON.parse(cached[0].data);
-      if (ageSeconds < ttlSeconds) {
+      if (ageSeconds < SEASON_TTL_SECONDS) {
         // Serve from DB cache and populate in-memory cache for faster subsequent
         // calls. Seed with the DB row's *remaining* freshness (not a full fresh
         // TTL) so the in-memory copy doesn't outlive the DB row's validity.
-        memory.set(memKey, data, { ttl: Math.max(1, ttlSeconds - ageSeconds) * 1000 });
+        memory.set(memKey, data, { ttl: Math.max(1, SEASON_TTL_SECONDS - ageSeconds) * 1000 });
         return res.json(data);
       }
       // Stale-while-revalidate: season data barely changes hour-to-hour, and

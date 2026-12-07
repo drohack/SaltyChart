@@ -46,7 +46,7 @@ process.on('uncaughtException', (err) => {
 // This manifests as a ~6-7 s delay on the first outgoing HTTP request even
 // though the target service (AniList API in our case) is fast and reachable.
 //
-// To avoid the stall we instruct Node’s DNS resolver to prefer IPv4 addresses
+// To avoid the stall we instruct Node's DNS resolver to prefer IPv4 addresses
 // while still returning IPv6 when no v4 is available.  The same behaviour can
 // be achieved via the environment variable:
 //   NODE_OPTIONS=--dns-result-order=ipv4first
@@ -56,16 +56,7 @@ process.on('uncaughtException', (err) => {
 // Reference: https://nodejs.org/api/dns.html#dnspromisessetdefaultresultorderorder
 import dns from 'node:dns';
 
-try {
-  // Supported since Node 18.  Guarded so local older runtimes don’t crash.
-  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-  // @ts-ignore - `setDefaultResultOrder` is available at runtime.
-  if (typeof dns.setDefaultResultOrder === 'function') {
-    dns.setDefaultResultOrder('ipv4first');
-  }
-} catch {
-  /* noop */
-}
+dns.setDefaultResultOrder('ipv4first');
 
 import express from 'express';
 // Before any router exists: rejected async handlers reach the error handler.
@@ -73,7 +64,7 @@ import './lib/asyncErrors';
 import cors from 'cors';
 import compression from 'compression';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { perMinuteLimiter } from './lib/rateLimits';
 
 import animeRouter from './routes/anime';
 import authRouter from './routes/auth';
@@ -100,8 +91,7 @@ import { loadIdentityOverrides } from './lib/seriesIdentity';
 import { runScheduledYtDlpUpdate } from './lib/ytdlpUpdate';
 import { ADMIN_USER_ID } from './middleware/auth';
 import { ensureSetupCode } from './lib/setupCode';
-import { getJellyfinConfig, triggerSweep } from './routes/jellyfin';
-import { getFilmIndex } from './lib/jellyfinFilmIndex';
+import { getJellyfinConfig, triggerSweep, libraryFilms } from './routes/jellyfin';
 import { jellyfinApi } from './lib/jellyfinApi';
 import prisma from './db';
 
@@ -137,18 +127,9 @@ app.use(helmet());
 // Rate limiting
 // ----------------------------------------------------------------------------
 
-// General limiter: 120 requests per minute per IP. Disabled in dev so the
-// parallel pre-deploy test suite doesn't trip it. Defined before the translate
+// General limiter: 120 requests per minute per IP. Defined before the translate
 // mount below so those routes are covered too.
-const _isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-const generalLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 120,
-  message: { error: 'Too many requests, please slow down.', code: 'RATE_LIMITED' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: () => _isDev,
-});
+const generalLimiter = perMinuteLimiter(120);
 
 // Register SSE translate route BEFORE compression middleware.
 // compression() wraps response streams and buffers them internally,
@@ -215,16 +196,25 @@ async function ensureDatabaseSchema() {
       console.log('[DB] User table created');
     }
 
+    // CREATE TABLE IF NOT EXISTS does nothing to a table that already exists, so
+    // a column added later needs its own ALTER. Reads the table's columns once;
+    // each call adds one that is missing and says whether it did.
+    const columnAdder = async (table: string) => {
+      const columns: Array<{ name: string }> = await prisma.$queryRawUnsafe(`PRAGMA table_info('${table}');`);
+      const present = new Set(columns.map((c) => c.name));
+      return async (name: string, ddl: string): Promise<boolean> => {
+        if (present.has(name)) return false;
+        console.log(`[DB] Adding ${table}.${name} column`);
+        await prisma.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN ${ddl}`);
+        return true;
+      };
+    };
+
     // ---- Account security columns -----------------------------------------
     // Additive only. `AuthCode` below deliberately carries no foreign key:
     // SQLite cannot add one to an existing table without rebuilding it, and a
     // user delete clears these rows explicitly instead.
-    const userColumns: Array<{ name: string }> = await prisma.$queryRaw`PRAGMA table_info('User');`;
-    const addUserColumn = async (name: string, ddl: string) => {
-      if (userColumns.some((c) => c.name === name)) return;
-      console.log(`[DB] Adding User.${name} column`);
-      await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN ${ddl}`);
-    };
+    const addUserColumn = await columnAdder('User');
     await addUserColumn('email', `"email" TEXT`);
     await addUserColumn('emailVerifiedAt', `"emailVerifiedAt" DATETIME`);
     await addUserColumn('isAdmin', `"isAdmin" BOOLEAN NOT NULL DEFAULT 0`);
@@ -248,12 +238,7 @@ async function ensureDatabaseSchema() {
       `CREATE INDEX IF NOT EXISTS "AuthCode_userId_purpose_idx" ON "AuthCode" ("userId", "purpose")`
     );
     // For databases that already have the table from before `sentTo` existed.
-    const codeColumns: Array<{ name: string }> =
-      await prisma.$queryRaw`PRAGMA table_info('AuthCode');`;
-    if (!codeColumns.some((c) => c.name === 'sentTo')) {
-      console.log('[DB] Adding AuthCode.sentTo column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "AuthCode" ADD COLUMN "sentTo" TEXT`);
-    }
+    await (await columnAdder('AuthCode'))('sentTo', `"sentTo" TEXT`);
 
     // Bootstrap admin-ness onto the column.
     //
@@ -333,30 +318,11 @@ async function ensureDatabaseSchema() {
     }
 
     // Column migrations (run regardless of table creation)
-    const columns: Array<{ name: string }> = await prisma.$queryRaw`PRAGMA table_info('WatchList');`;
-    const hasCustom = columns.some((c) => c.name === 'customName');
-    if (!hasCustom) {
-      console.log('[DB] Adding customName column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "WatchList" ADD COLUMN "customName" TEXT`);
-    }
-
-    const hasWatched = columns.some((c) => c.name === 'watched');
-    if (!hasWatched) {
-      console.log('[DB] Adding watched column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "WatchList" ADD COLUMN "watched" BOOLEAN NOT NULL DEFAULT 0`);
-    }
-
-    const hasWatchedAt = columns.some((c) => c.name === 'watchedAt');
-    if (!hasWatchedAt) {
-      console.log('[DB] Adding watchedAt column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "WatchList" ADD COLUMN "watchedAt" DATETIME`);
-    }
-
-    const hasWatchedRank = columns.some((c) => c.name === 'watchedRank');
-    if (!hasWatchedRank) {
-      console.log('[DB] Adding watchedRank column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "WatchList" ADD COLUMN "watchedRank" INTEGER`);
-
+    const addWatchListColumn = await columnAdder('WatchList');
+    await addWatchListColumn('customName', `"customName" TEXT`);
+    await addWatchListColumn('watched', `"watched" BOOLEAN NOT NULL DEFAULT 0`);
+    await addWatchListColumn('watchedAt', `"watchedAt" DATETIME`);
+    if (await addWatchListColumn('watchedRank', `"watchedRank" INTEGER`)) {
       // Seed existing watched rows so oldest watched gets rank 0,1,... per season/year
       await prisma.$executeRawUnsafe(`
         WITH ranked AS (
@@ -369,12 +335,7 @@ async function ensureDatabaseSchema() {
         WHERE id IN (SELECT id FROM ranked);
       `);
     }
-
-    const hasHidden = columns.some((c) => c.name === 'hidden');
-    if (!hasHidden) {
-      console.log('[DB] Adding hidden column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "WatchList" ADD COLUMN "hidden" BOOLEAN NOT NULL DEFAULT 0`);
-    }
+    await addWatchListColumn('hidden', `"hidden" BOOLEAN NOT NULL DEFAULT 0`);
     // -------------------------- Settings table ---------------------------
     const settingsRows: Array<{ name: string }> =
       await prisma.$queryRaw`SELECT name FROM sqlite_master WHERE type='table' AND name='Settings' LIMIT 1;`;
@@ -396,35 +357,12 @@ async function ensureDatabaseSchema() {
       `);
     }
 
-    // Column migration for Settings: nicknameUserSel
     if (settingsRows.length > 0) {
-      const settingCols: Array<{ name: string }> = await prisma.$queryRaw`PRAGMA table_info('Settings');`;
-      const hasNickSel = settingCols.some((c) => c.name === 'nicknameUserSel');
-      if (!hasNickSel) {
-        console.log('[DB] Adding nicknameUserSel column');
-      await prisma.$executeRawUnsafe(`ALTER TABLE "Settings" ADD COLUMN "nicknameUserSel" TEXT`);
-      }
-
-      // Column migration for Settings: addWatchedTo
-      const hasAddWatchedTo = settingCols.some((c) => c.name === 'addWatchedTo');
-      if (!hasAddWatchedTo) {
-        console.log('[DB] Adding addWatchedTo column');
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Settings" ADD COLUMN "addWatchedTo" TEXT NOT NULL DEFAULT 'BOTTOM'`);
-      }
-
-      // Column migration for Settings: addToListAt
-      const hasAddToListAt = settingCols.some((c) => c.name === 'addToListAt');
-      if (!hasAddToListAt) {
-        console.log('[DB] Adding addToListAt column');
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Settings" ADD COLUMN "addToListAt" TEXT NOT NULL DEFAULT 'BOTTOM'`);
-      }
-
-      // Column migration for Settings: subtitlePrefs
-      const hasSubtitlePrefs = settingCols.some((c) => c.name === 'subtitlePrefs');
-      if (!hasSubtitlePrefs) {
-        console.log('[DB] Adding subtitlePrefs column');
-        await prisma.$executeRawUnsafe(`ALTER TABLE "Settings" ADD COLUMN "subtitlePrefs" TEXT`);
-      }
+      const addSettingsColumn = await columnAdder('Settings');
+      await addSettingsColumn('nicknameUserSel', `"nicknameUserSel" TEXT`);
+      await addSettingsColumn('addWatchedTo', `"addWatchedTo" TEXT NOT NULL DEFAULT 'BOTTOM'`);
+      await addSettingsColumn('addToListAt', `"addToListAt" TEXT NOT NULL DEFAULT 'BOTTOM'`);
+      await addSettingsColumn('subtitlePrefs', `"subtitlePrefs" TEXT`);
     }
 
     // ----------------------------------------------------------------
@@ -478,32 +416,14 @@ async function ensureDatabaseSchema() {
       `);
     }
 
-    // Add subtitlesDisabled column if missing (non-destructive migration)
     try {
-      const scCols: Array<{ name: string }> = await prisma.$queryRaw`
-        PRAGMA table_info('SubtitleCache');
-      `;
-      if (!scCols.some((c) => c.name === 'subtitlesDisabled')) {
-        console.log('[DB] Adding subtitlesDisabled column to SubtitleCache');
-        await prisma.$executeRawUnsafe(
-          `ALTER TABLE "SubtitleCache" ADD COLUMN "subtitlesDisabled" BOOLEAN DEFAULT 0`
-        );
-      }
-      if (!scCols.some((c) => c.name === 'hasBurnedInSubs')) {
-        console.log('[DB] Adding hasBurnedInSubs column to SubtitleCache');
-        await prisma.$executeRawUnsafe(
-          `ALTER TABLE "SubtitleCache" ADD COLUMN "hasBurnedInSubs" BOOLEAN`
-        );
-      }
+      const addSubtitleCacheColumn = await columnAdder('SubtitleCache');
+      await addSubtitleCacheColumn('subtitlesDisabled', `"subtitlesDisabled" BOOLEAN DEFAULT 0`);
+      await addSubtitleCacheColumn('hasBurnedInSubs', `"hasBurnedInSubs" BOOLEAN`);
       // lastEnCheckAt: when /check last asked YouTube. Used to decide when to
       // re-check a cached "no English CC" result so newly-added YouTube CC
       // gets picked up without re-checking on every play.
-      if (!scCols.some((c) => c.name === 'lastEnCheckAt')) {
-        console.log('[DB] Adding lastEnCheckAt column to SubtitleCache');
-        await prisma.$executeRawUnsafe(
-          `ALTER TABLE "SubtitleCache" ADD COLUMN "lastEnCheckAt" DATETIME`
-        );
-      }
+      await addSubtitleCacheColumn('lastEnCheckAt', `"lastEnCheckAt" DATETIME`);
     } catch (err) {
       console.warn('[DB] Failed to add SubtitleCache columns', err);
     }
@@ -571,15 +491,13 @@ async function ensureDatabaseSchema() {
     } catch (err) {
       console.warn('[DB] Failed to create SonarrInclude table', err);
     }
-    // CREATE TABLE IF NOT EXISTS does nothing to a table that already exists,
-    // so a column added later needs its own ALTER. Throws harmlessly once the
-    // column is there, which is why it has its own swallowed try.
     try {
-      await prisma.$executeRawUnsafe(
-        `ALTER TABLE "SonarrInclude" ADD COLUMN "acknowledgedUnverified" BOOLEAN NOT NULL DEFAULT false`
+      await (await columnAdder('SonarrInclude'))(
+        'acknowledgedUnverified',
+        `"acknowledgedUnverified" BOOLEAN NOT NULL DEFAULT false`
       );
-    } catch {
-      /* already present */
+    } catch (err) {
+      console.warn('[DB] Failed to add SonarrInclude columns', err);
     }
     // `SonarrPush` IS the one-and-done guarantee: a row with status 'pushed' or
     // 'alreadyHeld' means we never consider that tvdbId again, so a series
@@ -613,68 +531,41 @@ async function ensureDatabaseSchema() {
     } catch (err) {
       console.warn('[DB] Failed to drop legacy SonarrSeen table', err);
     }
-    // `rejected` must be its own column, not inferred from "confirmed with no
-    // ids": confirming a good title match also leaves the id boxes empty, so the
-    // two states are indistinguishable without it - and guessing wrong means the
-    // Reject button silently does nothing while looking like it worked.
     try {
-      await prisma.$executeRawUnsafe(
-        `ALTER TABLE "SeriesIdentity" ADD COLUMN "rejected" BOOLEAN NOT NULL DEFAULT false`
-      );
-    } catch {
-      /* already present */
-    }
-    // `pending` marks a row whose ids are a *suggestion* - written by the remote
-    // resolver when it wasn't confident enough to act. The ids are recorded so a
-    // human can approve them in one click, but they are NOT used for matching:
-    // an id here is authoritative in both directions, so a fuzzy search writing
-    // one unreviewed could both invent a Watch button and hide a show you own.
-    try {
-      await prisma.$executeRawUnsafe(
-        `ALTER TABLE "SeriesIdentity" ADD COLUMN "pending" BOOLEAN NOT NULL DEFAULT false`
-      );
-    } catch {
-      /* already present */
-    }
-    // The identity's release year, from the source that named it (TMDB via the
-    // sweep, or the admin lookup). Display only - matching never reads it. It
-    // exists because unheld gap entries have no other local source of a date,
-    // and a match control reading "Title TMDB 128386" with no year made the
-    // admin look the show up elsewhere to know what they were confirming.
-    try {
-      await prisma.$executeRawUnsafe(
-        `ALTER TABLE "SeriesIdentity" ADD COLUMN "year" INTEGER`
-      );
-    } catch {
-      /* already present */
-    }
-    // Which resolver decided the row. Rows stamped below RESOLVER_VERSION are
-    // re-resolved by the sweep's regrade pass, which is how a matcher change
-    // reaches rows already stored: the main sweep never re-asks an entry that
-    // already carries an id, so before this a better ladder fixed only NEW
-    // lookups and left every old suggestion exactly as it was.
-    try {
-      await prisma.$executeRawUnsafe(
-        `ALTER TABLE "SeriesIdentity" ADD COLUMN "resolverVersion" INTEGER`
-      );
-    } catch {
-      /* already present */
-    }
-    // What the resolver saw, so a reviewer can judge without re-searching.
-    try {
-      await prisma.$executeRawUnsafe(`ALTER TABLE "SeriesIdentity" ADD COLUMN "matchedTitle" TEXT`);
-    } catch {
-      /* already present */
-    }
-    // Every candidate the lookup returned, as JSON, so the review page can offer
-    // a picker. A search returns one result most of the time and up to twenty for
-    // a franchise name - and those are precisely the rows a human needs to
-    // disambiguate, so throwing away all but the winner made review harder
-    // exactly where it mattered.
-    try {
-      await prisma.$executeRawUnsafe(`ALTER TABLE "SeriesIdentity" ADD COLUMN "candidates" TEXT`);
-    } catch {
-      /* already present */
+      const addIdentityColumn = await columnAdder('SeriesIdentity');
+      // `rejected` must be its own column, not inferred from "confirmed with no
+      // ids": confirming a good title match also leaves the id boxes empty, so the
+      // two states are indistinguishable without it - and guessing wrong means the
+      // Reject button silently does nothing while looking like it worked.
+      await addIdentityColumn('rejected', `"rejected" BOOLEAN NOT NULL DEFAULT false`);
+      // `pending` marks a row whose ids are a *suggestion* - written by the remote
+      // resolver when it wasn't confident enough to act. The ids are recorded so a
+      // human can approve them in one click, but they are NOT used for matching:
+      // an id here is authoritative in both directions, so a fuzzy search writing
+      // one unreviewed could both invent a Watch button and hide a show you own.
+      await addIdentityColumn('pending', `"pending" BOOLEAN NOT NULL DEFAULT false`);
+      // The identity's release year, from the source that named it (TMDB via the
+      // sweep, or the admin lookup). Display only - matching never reads it. It
+      // exists because unheld gap entries have no other local source of a date,
+      // and a match control reading "Title TMDB 128386" with no year made the
+      // admin look the show up elsewhere to know what they were confirming.
+      await addIdentityColumn('year', `"year" INTEGER`);
+      // Which resolver decided the row. Rows stamped below RESOLVER_VERSION are
+      // re-resolved by the sweep's regrade pass, which is how a matcher change
+      // reaches rows already stored: the main sweep never re-asks an entry that
+      // already carries an id, so without the stamp a better ladder would fix
+      // only NEW lookups and leave every old suggestion exactly as it was.
+      await addIdentityColumn('resolverVersion', `"resolverVersion" INTEGER`);
+      // What the resolver saw, so a reviewer can judge without re-searching.
+      await addIdentityColumn('matchedTitle', `"matchedTitle" TEXT`);
+      // Every candidate the lookup returned, as JSON, so the review page can offer
+      // a picker. A search returns one result most of the time and up to twenty for
+      // a franchise name - and those are precisely the rows a human needs to
+      // disambiguate, so throwing away all but the winner made review harder
+      // exactly where it mattered.
+      await addIdentityColumn('candidates', `"candidates" TEXT`);
+    } catch (err) {
+      console.warn('[DB] Failed to add SeriesIdentity columns', err);
     }
 
     // --------------------- Drop the Plex subtitle cache ---------------------
@@ -721,17 +612,8 @@ ensureDatabaseSchema().then(() => {
   });
 
   app.use('/api/anime', animeRouter);
-  // Auth limiter: 20 req/min on /api/auth in prod (brute-force protection).
-  // Disabled in dev so smoke tests / rapid signups don't trip it.
-  const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-  const authLimiter = rateLimit({
-    windowMs: 60_000,
-    max: 20,
-    message: { error: 'Too many requests, please slow down.', code: 'RATE_LIMITED' },
-    standardHeaders: true,
-    legacyHeaders: false,
-    skip: () => isDev,
-  });
+  // Auth limiter: 20 req/min on /api/auth (brute-force protection).
+  const authLimiter = perMinuteLimiter(20);
 
   app.use('/api/auth', authLimiter, authRouter);
   app.use('/api/list', listRouter);
@@ -774,6 +656,15 @@ ensureDatabaseSchema().then(() => {
   // timer below that acts OUTSIDE this process is gated on it - see
   // `lib/scheduling.ts` for the 2am batch that made the rule necessary.
   const runScheduledJobs = scheduledJobsAllowed();
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  // The repeating jobs in the listen callback go through this, so none can miss
+  // the guard above, and none holds the process open (unref). The batch
+  // scheduler further down keeps its own guard.
+  const scheduleJob = (job: () => Promise<unknown>, firstMs: number, everyMs: number) => {
+    if (!runScheduledJobs) return;
+    setTimeout(() => void job(), firstMs).unref();
+    setInterval(() => void job(), everyMs).unref();
+  };
 
   app.listen(PORT, () => {
     console.log(`Backend listening on http://localhost:${PORT}`);
@@ -803,15 +694,16 @@ ensureDatabaseSchema().then(() => {
     // so they load once here rather than being queried per show.
     void loadIdentityOverrides();
     // Warm the film index NOW, not on the sweep's 90-second delay and never on
-    // a viewer's request. On a restart the persisted copy answers anyway; the
-    // case this covers is a genuinely fresh deployment (no AppConfig row yet),
+    // a viewer's request. On a restart the persisted copy answers, and asks
+    // Jellyfin only once it is past its TTL; the case this covers is a
+    // genuinely fresh deployment (no AppConfig row yet),
     // where any movie lookup inside the sweep delay paid for the whole
     // 6,638-item fetch - the "first person pays" window, narrowed to first-ever
     // boot and now closed.
     void (async () => {
       try {
         const cfg = await getJellyfinConfig();
-        if (cfg) await getFilmIndex(await jellyfinApi(cfg));
+        if (cfg) await libraryFilms(await jellyfinApi(cfg));
       } catch {
         /* degraded, not broken: films report as not held until it loads */
       }
@@ -832,16 +724,13 @@ ensureDatabaseSchema().then(() => {
         // it off the request path). The boot-time warm above covers a fresh
         // process; this keeps a long-running one from ever refreshing under a
         // viewer's request.
-        await getFilmIndex(await jellyfinApi(cfg)).catch(() => undefined);
+        await libraryFilms(await jellyfinApi(cfg)).catch(() => undefined);
         await triggerSweep('scheduled');
       } catch (err: any) {
         console.warn('[identity] sweep could not start:', err?.message ?? err);
       }
     };
-    if (runScheduledJobs) {
-      setTimeout(() => void sweep(), 90_000).unref();
-      setInterval(() => void sweep(), 24 * 60 * 60 * 1000).unref();
-    }
+    scheduleJob(sweep, 90_000, DAY_MS);
 
     // Cache what Sonarr holds, so the push knows what not to add again and the
     // admin page can render without waiting on a 2,324-series, ~15 s read.
@@ -865,10 +754,7 @@ ensureDatabaseSchema().then(() => {
         console.warn('[sonarr] snapshot could not run:', err?.message ?? err);
       }
     };
-    if (runScheduledJobs) {
-      setTimeout(() => void sonarrSnapshot(), 120_000).unref();
-      setInterval(() => void sonarrSnapshot(), 60 * 60 * 1000).unref();
-    }
+    scheduleJob(sonarrSnapshot, 120_000, 60 * 60 * 1000);
 
     // Add whatever is pending. **Does nothing at all unless `sonarrPushEnabled`
     // is true**, which is checked inside `runScheduledPush` rather than here, so
@@ -913,10 +799,7 @@ ensureDatabaseSchema().then(() => {
       const check = requestLibraryCheck('schedule');
       console.log(`[library] scheduled check: ${check.status}`);
     };
-    if (runScheduledJobs) {
-      setTimeout(() => void sonarrPush(), 720_000).unref();
-      setInterval(() => void sonarrPush(), 24 * 60 * 60 * 1000).unref();
-    }
+    scheduleJob(sonarrPush, 720_000, DAY_MS);
 
     // Keep yt-dlp current. The reasoning is in lib/ytdlpUpdate.ts; the short
     // version is that YouTube breaks old copies on its own schedule, not on our
@@ -925,18 +808,11 @@ ensureDatabaseSchema().then(() => {
     // Delayed 5 minutes rather than run at boot: a restart is exactly when
     // viewers are most likely to be waiting on something, and this competes for
     // the same CPU. It is never awaited by anything on a request path.
-    const ytDlpUpdate = () => runScheduledYtDlpUpdate(recycleTranslateDaemon);
-    if (runScheduledJobs) {
-      setTimeout(() => void ytDlpUpdate(), 300_000).unref();
-      setInterval(() => void ytDlpUpdate(), 24 * 60 * 60 * 1000).unref();
-    }
+    scheduleJob(() => runScheduledYtDlpUpdate(recycleTranslateDaemon), 300_000, DAY_MS);
 
     // Has the Sunday GPU run gone quiet? Reasoning at checkLocalRunSilence.
     // Ten minutes after boot, then daily; one log line every time.
-    if (runScheduledJobs) {
-      setTimeout(() => void checkLocalRunSilence(), 600_000).unref();
-      setInterval(() => void checkLocalRunSilence(), 24 * 60 * 60 * 1000).unref();
-    }
+    scheduleJob(checkLocalRunSilence, 600_000, DAY_MS);
 
     // Are the upstream services still answering? The SWEEP runs every 15
     // minutes, but each service decides for itself whether it is due - a
@@ -971,10 +847,7 @@ ensureDatabaseSchema().then(() => {
         console.warn(`[upstream] probe sweep failed: ${err?.message ?? err}`);
       }
     };
-    if (runScheduledJobs) {
-      setTimeout(() => void probeSweep(), 900_000).unref();
-      setInterval(() => void probeSweep(), 15 * 60 * 1000).unref();
-    }
+    scheduleJob(probeSweep, 900_000, 15 * 60 * 1000);
   });
 
   // ----------------------------------------------------------------------------
@@ -1038,7 +911,13 @@ ensureDatabaseSchema().then(() => {
     // Start the batch via the shared helper so batchStatus is set (keeps the
     // 409 guard and /batch/status honest). Output is captured into batchStatus.log.
     console.log(`[batch-scheduler] Starting batch for ${next.season} ${next.year} (${next.daysUntil} days until season)`);
-    startBatch(['--cutoff', '10'], { season: next.season, year: next.year, trigger: 'scheduled' });
+    // The season is passed, not left to the script's own calculator, so the
+    // label, the stored run record and any alert name the season that ran.
+    startBatch(['--season', next.season, '--year', String(next.year), '--cutoff', '10'], {
+      season: next.season,
+      year: next.year,
+      trigger: 'scheduled',
+    });
   }
 
   // Run the check immediately on startup (in case server starts during batch window)

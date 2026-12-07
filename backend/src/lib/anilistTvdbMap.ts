@@ -1,5 +1,6 @@
 import prisma from '../db';
 import { recordUpstream } from './upstreamHealth';
+import { setAppConfig } from './appConfig';
 
 // ---------------------------------------------------------------------------
 // AniList -> TVDB / TMDB id map.
@@ -87,6 +88,11 @@ let _map: Record<string, string> = {};
  * Keeping the kind makes that impossible rather than unlikely.
  */
 let _tmdb: Record<string, string> = {};
+/**
+ * `_map`'s key count, kept beside it: `anilistTvdbMapReady` is asked per entry
+ * on the availability path, and counting 7k keys each time is pure waste.
+ */
+let _mapSize = 0;
 let _loaded = false;
 let _inFlight: Promise<void> | null = null;
 /** Last upstream ETag, so a due check can be a 304 instead of 7.5 MB. Seeded
@@ -96,6 +102,13 @@ let _etag: string | null = null;
 export interface TmdbRef {
   id: string;
   kind: 'tv' | 'movie';
+}
+
+/** Every assignment of the maps goes through here, so `_mapSize` cannot drift. */
+function setMaps(tvdb: Record<string, string>, tmdb: Record<string, string>): void {
+  _map = tvdb;
+  _tmdb = tmdb;
+  _mapSize = Object.keys(tvdb).length;
 }
 
 /** Sentinel: upstream says our copy is current, so there is nothing to parse. */
@@ -204,41 +217,24 @@ async function readStored(): Promise<{ map: Record<string, string>; tmdb: Record
 
 /** Mark the stored copy as verified-current without rewriting 7,179 pairs. */
 async function touchFetchedAt(): Promise<void> {
-  const value = String(Date.now());
-  await prisma.appConfig.upsert({
-    where: { key: FETCHED_AT_KEY },
-    update: { value },
-    create: { key: FETCHED_AT_KEY, value },
-  });
+  await setAppConfig(FETCHED_AT_KEY, String(Date.now()));
+}
+
+/** One AppConfig write left unawaited, so `store` can batch its writes. */
+function upsertOp(key: string, value: string) {
+  return prisma.appConfig.upsert({ where: { key }, update: { value }, create: { key, value } });
 }
 
 async function store(pairs: Pairs, etag: string | null): Promise<void> {
-  const value = JSON.stringify(pairs.tvdb);
-  await prisma.appConfig.upsert({
-    where: { key: MAP_KEY },
-    update: { value },
-    create: { key: MAP_KEY, value },
-  });
-  const tmdbValue = JSON.stringify(pairs.tmdb);
-  await prisma.appConfig.upsert({
-    where: { key: TMDB_MAP_KEY },
-    update: { value: tmdbValue },
-    create: { key: TMDB_MAP_KEY, value: tmdbValue },
-  });
-  await prisma.appConfig.upsert({
-    where: { key: FETCHED_AT_KEY },
-    update: { value: String(Date.now()) },
-    create: { key: FETCHED_AT_KEY, value: String(Date.now()) },
-  });
-  // Written in the same breath as the pairs it describes: an ETag that outlives
-  // the body it was issued for would earn a 304 and leave us serving nothing.
-  if (etag) {
-    await prisma.appConfig.upsert({
-      where: { key: ETAG_KEY },
-      update: { value: etag },
-      create: { key: ETAG_KEY, value: etag },
-    });
-  }
+  // One transaction: the ETag is written in the same breath as the pairs it
+  // describes, because an ETag that outlives the body it was issued for would
+  // earn a 304 and leave us serving nothing.
+  await prisma.$transaction([
+    upsertOp(MAP_KEY, JSON.stringify(pairs.tvdb)),
+    upsertOp(TMDB_MAP_KEY, JSON.stringify(pairs.tmdb)),
+    upsertOp(FETCHED_AT_KEY, String(Date.now())),
+    ...(etag ? [upsertOp(ETAG_KEY, etag)] : []),
+  ]);
 }
 
 /**
@@ -256,8 +252,7 @@ export async function ensureAnilistTvdbMap(force = false): Promise<void> {
       const { map, tmdb, fetchedAt, etag } = await readStored();
       const haveStored = Object.keys(map).length > 0;
       if (haveStored) {
-        _map = map;
-        _tmdb = tmdb;
+        setMaps(map, tmdb);
         _loaded = true;
       }
       // Only ever send a conditional request when we actually HOLD the body it
@@ -271,8 +266,7 @@ export async function ensureAnilistTvdbMap(force = false): Promise<void> {
       if (force || stale || missingTmdb || !haveStored) {
         const fresh = await fetchPairs(_etag);
         if (fresh !== UNCHANGED && Object.keys(fresh.tvdb).length) {
-          _map = fresh.tvdb;
-          _tmdb = fresh.tmdb;
+          setMaps(fresh.tvdb, fresh.tmdb);
           _loaded = true;
           await store(fresh, _etag);
           console.log(
@@ -340,12 +334,12 @@ export function tmdbRefForAnilist(anilistId: number | string): TmdbRef | null {
  * to an hour, which is a worse bug than the blocking fetch it replaced.
  */
 export function anilistTvdbMapReady(): boolean {
-  return Object.keys(_map).length > 0;
+  return _mapSize > 0;
 }
 
 /** For diagnostics / the admin page. */
 export function anilistTvdbMapSize(): number {
-  return Object.keys(_map).length;
+  return _mapSize;
 }
 
 /** What a cross-walk resolves to: the same identity named in both id spaces. */
@@ -407,7 +401,6 @@ export function __setMapsForTest(
   tvdb: Record<string, string>,
   tmdb: Record<string, string>
 ): void {
-  _map = tvdb;
-  _tmdb = tmdb;
+  setMaps(tvdb, tmdb);
   _loaded = true;
 }

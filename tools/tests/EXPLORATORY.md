@@ -42,8 +42,8 @@ applies to your own observations. Record a finding only when:
    number, the two values that disagree. Never "looks wrong".
 3. **You located it in the source.** If you can't find it in the code, label it
    unexplained rather than guessing at a cause.
-4. **You judged dev-vs-prod.** Vite serves unminified, rate limiters carry
-   `skip: () => _isDev`, and the dev DB has ~660 junk fixture users. None of
+4. **You judged dev-vs-prod.** Vite serves unminified, rate limiters skip
+   on a dev server (`isDevEnv`), and the dev DB has ~660 junk fixture users. None of
    those are bugs.
 
 Then: **report what you did NOT reach**, as plainly as what you found. A clean
@@ -311,7 +311,7 @@ wide-but-short window can't push the control bar off the bottom.
 the *current* season's premieres you stopped landing on the season actually
 airing, and (since the unaired gate above) that default view is one where nothing
 can be in the library by definition. Now **50 days**: on Aug 2, 60 days from Oct
-1, the app opens on the airing SUMMER 2026. `LOOKAHEAD_DAYS` in `stores/season.ts`.
+1, the app opens on the airing SUMMER 2026. `LOOKAHEAD_DAYS` in `lib/seasons.ts`.
 
 That change also produced the sharpest lesson of the day. Declaring the constant
 next to `computeInitialSeason()` looked obviously fine, type-checked clean, and

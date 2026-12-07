@@ -1,6 +1,7 @@
 <script lang="ts">
 import { authToken, userName } from '../stores/auth';
 import { apiFetch, QUICK } from '../lib/remote';
+import { navigate } from '../lib/navigate';
 
   let username = '';
   let password = '';
@@ -44,10 +45,7 @@ import { apiFetch, QUICK } from '../lib/remote';
     }
     authToken.set(data.token);
     userName.set(data.username);
-    // Navigate home
-    window.history.pushState({}, '', '/');
-    const navEvent = new PopStateEvent('popstate');
-    dispatchEvent(navEvent);
+    navigate('/');
   }
 </script>
 
@@ -60,7 +58,7 @@ import { apiFetch, QUICK } from '../lib/remote';
   <input class="input w-full" type="password" placeholder="Password" bind:value={password} />
   <button class="btn btn-primary w-full" type="submit" disabled={busy}>Login</button>
   <div class="text-sm text-center space-y-1">
-    <p>Don't have an account? <a href="/signup" class="link" on:click|preventDefault={() => { window.history.pushState({}, '', '/signup'); dispatchEvent(new PopStateEvent('popstate')); }}>Sign up here</a></p>
-    <p>Forgot your password? <a href="/reset-password" class="link" on:click|preventDefault={() => { window.history.pushState({}, '', '/reset-password'); dispatchEvent(new PopStateEvent('popstate')); }}>Reset it here</a></p>
+    <p>Don't have an account? <a href="/signup" class="link" on:click|preventDefault={() => navigate('/signup')}>Sign up here</a></p>
+    <p>Forgot your password? <a href="/reset-password" class="link" on:click|preventDefault={() => navigate('/reset-password')}>Reset it here</a></p>
   </div>
 </form>

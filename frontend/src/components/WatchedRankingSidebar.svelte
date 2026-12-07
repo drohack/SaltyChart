@@ -121,10 +121,6 @@
     return clientY < mid ? idx : idx + 1;
   }
 
-  function getDisplayTitle(item: any): string {
-    return displayTitle(item, $options.titleLanguage);
-  }
-
   // Touch event handling for mobile drag-and-drop
   let touchStartY = 0;
   let touchStartX = 0;  // Track X coordinate for movement threshold
@@ -165,7 +161,7 @@
     }, LONG_PRESS_DELAY);
   }
 
-  function handleTouchMove(e: TouchEvent, idx: number) {
+  function handleTouchMove(e: TouchEvent) {
     const touch = e.touches[0];
 
     // If drag hasn't started yet, check if we should cancel or continue waiting
@@ -319,7 +315,7 @@
             placeholder = -1;
           }}
           on:touchstart={(e) => handleTouchStart(e, i)}
-          on:touchmove={(e) => handleTouchMove(e, i)}
+          on:touchmove={handleTouchMove}
           on:touchend={handleTouchEnd}
           on:dblclick={() => { if (placingId == null) dispatch('view', item); }}
         >
@@ -345,14 +341,12 @@
             loading="lazy"
           />
 
-          {#key $options.titleLanguage + '-' + item.id}
-            <span
-              class="flex-1 min-w-0 line-clamp-2 break-words"
-              title={getDisplayTitle(item)}
-              data-lang={$options.titleLanguage}
-              >{getDisplayTitle(item)}</span
-            >
-          {/key}
+          <span
+            class="flex-1 min-w-0 line-clamp-2 break-words"
+            title={displayTitle(item, $options.titleLanguage)}
+            data-lang={$options.titleLanguage}
+            >{displayTitle(item, $options.titleLanguage)}</span
+          >
 
           {#if item.id === placingId}
             <PlacingArrows on:nudge={(e) => nudge(e.detail)} />

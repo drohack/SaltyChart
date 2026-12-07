@@ -277,8 +277,9 @@ than pilots, why `pending` is excluded, why relations decide scope but never
 identity - is the docstring of `backend/src/routes/sonarr.ts`, and that is its
 one home. What matters here is the contract.
 
-**Every route carries `requireAuth` + `requireAdmin`**, and a mutation row proves
-it. There is no public route: the one that existed, `GET /list`, was the Custom
+**Every route carries `requireAuth` + `requireAdmin`**, applied once by
+`router.use` so a new route cannot miss it (an unknown `/api/sonarr` path
+answers 401/403, not 404), and a mutation row proves it. There is no public route: the one that existed, `GET /list`, was the Custom
 List Sonarr polled and it went away with the list.
 
 **This replaced a Custom List, and the reasoning is not re-litigable without new
@@ -458,7 +459,8 @@ simplification - count every *tagged* series rather than only marker-tagged ones
 which would claim credit for the entire library.
 
 `lookupFailed` and `failed` are the actionable statuses. Both mean nothing was
-added and both are retried, so a row that persists is a real problem: a
+added and both are retried, so a row that persists is a real problem (its
+`attempts` counts the tries, `nextAttempts`; the page says "tried N times"): a
 `lookupFailed` is a wrong TVDB id, which is a `/admin/matching` job. **Except
 once it is superseded** (`supersededFailures`, `superseded: true` on the row):
 the entry now resolves to a different tvdbId, or was added under another one.
@@ -819,6 +821,11 @@ sequential with `--download-delay` (default `DOWNLOAD_DELAY_DEFAULT` in
 `translate_stream.py` - one definition per deployable, reasoning at the
 constant, printed into `--help` via `%(default)s` so the text cannot drift) and
 the run **aborts on a bot-challenge** (`_is_bot_block`) instead of hammering on.
+**Both batch scripts read the season list from our own `/api/anime`**
+(`fetch_season` in `translate_stream.py`), never from AniList: a cached season
+costs AniList nothing, and an uncached one is fetched by the backend under its
+own pacing. The container batch asks `http://127.0.0.1:$PORT` (`--api` to
+override); the local script asks its `--server`.
 
 Chunking ramps 5 s, 5 s, 10 s, 10 s, then 20 s from second 0. On-demand uses
 `beam_size=1, condition_on_previous_text=False` for speed; batch `beam_size=5,
@@ -1005,7 +1012,7 @@ drafted and reverted). To run it by hand, pass `-u`/`-p`, or start the
 Scheduled Task itself (`Start-ScheduledTask -TaskName 'SaltyChart Translate'`),
 which reuses the stored credentials without anyone handling them.
 **`--token` is not the answer for the weekly task**: `/api/auth` signs **7-day**
-tokens (`auth.ts`), so one minted today is expired by the run after next. It is
+tokens (`middleware/auth.ts`), so one minted today is expired by the run after next. It is
 for a one-off, like the `--within-days` check.
 
 
@@ -1030,7 +1037,9 @@ window) - the same discipline as `MODEL_RANK`.
 - `PUT  /alerts` - admin; save the alert settings. The body is *coerced*, not
   rejected: these are preferences, and the response echoes what was actually
   stored so the page cannot believe it saved an address the server dropped.
-- `POST /probe` - admin; run every due check now.
+- `POST /probe` - admin; run every due check now. Due probes run together
+  (`runDueProbes`), so it waits for the slowest, not the sum; the records
+  still land one at a time.
 
 **A streak is not an outage until it has LASTED its window** - `MIN_OUTAGE_MS`
 (10 min) by default, **2 hours** for skyhook, TMDB and AniList
@@ -1086,7 +1095,10 @@ AniList's spec in `upstreamHealth.ts`). `pingAniList` goes through
 `fetchAniListPage`, so it exercises the same headers, budget recording and 429
 handling a viewer's page load does - with `record: false`, because the probe
 runner records every result once and the fetch recording it too counted each
-probe twice. A 429 that exhausts the retries is reported
+probe twice. The skyhook and Sonarr probes do the same (`skyhookProbeSearch`,
+`testSonarr(cfg, { record: false })`) and hand back the HTTP status, so a 403
+reaches the record; `skyhookProbeSearch` also skips the search cache, so a
+forced check always asks skyhook. A 429 that exhausts the retries is reported
 as **healthy** - AniList is talking to us and rate-limiting. The probe query
 must select a content field, not just `pageInfo` (see `pingAniList` in
 `routes/anime.ts`).
@@ -1094,7 +1106,7 @@ must select a content field, not just `pageInfo` (see `pingAniList` in
 **A probe goes through our own client, never a hand-rolled request.** skyhook's
 outage was our axios instance being refused while `curl` to the identical URL
 returned 200; a hand-built probe would have reported green throughout. The TMDB
-probe sends the same shape `remoteIdentity.searchOne` does, field for field.
+probe calls `remoteSearch` (`remoteIdentity.ts`), the same request `searchOne` makes.
 
 **TMDB is graded separately from Jellyfin** even though it is reached through
 it, because "Jellyfin is up but its metadata provider is failing" was the
@@ -1130,7 +1142,8 @@ mutation rows guard the hold and the zone.
 - The read **fails open** - a missing or unparseable row yields the defaults,
   alerts ON.
 - **Per-service toggles reach an alert that names its service**
-  (`alertAdmins(..., { service })` - the download-path mails pass `youtube`);
+  (`alertAdmins(..., { service })` - the download-path mails pass `youtube`,
+  each upstream outage and recovery its own service id);
   alerts about our own jobs (the batch, the Sunday run) have no service and
   obey the master switch alone. **An absent per-service key means enabled** -
   if absence meant off, every service added later would arrive silent.
@@ -1421,8 +1434,12 @@ and self-terminating, never touching confirmed/rejected/manual rows.
 `getSeriesLibrary` fetches Series only, so a film's id could never match and the
 lookup used to fall through to title-matching TV shows (the category errors are
 counted in `lib/jellyfinFilmIndex.ts`). A `movie`-kind identity now resolves via
-a TMDB-id -> item **index** (`AppConfig.jellyfinFilmIndex`, 6 h TTL, persisted,
-stale-while-revalidate, warmed at boot). Deliberately an index and not a second
+a TMDB-id -> item **index** (`AppConfig.jellyfinFilmIndex`, 6 h TTL, persisted
+with the time it was fetched so a restart inside the TTL re-lists nothing,
+stale-while-revalidate, warmed at boot), listed as the playback account
+(`libraryFilms`) like the series: without a user, Jellyfin returned ten films
+as their collection folders and they were missing (measured 2026-12-06,
+6,821 vs 6,831 with a TMDB id; a unit test pins the user being sent). Deliberately an index and not a second
 matchable corpus: films are only ever looked up by id, so the error class is
 removed, not re-tuned. Its cold-path coalescing is unit-tested (check-and-set
 with nothing awaited between). **When the film isn't there, that is the

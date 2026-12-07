@@ -36,10 +36,9 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { recordUpstream } from './upstreamHealth';
+import { PYTHON } from './python';
 
 const execFileAsync = promisify(execFile);
-
-const PYTHON = process.platform === 'win32' ? 'python' : 'python3';
 
 /** Installed version, or null if yt-dlp isn't importable at all. */
 async function installedVersion(): Promise<string | null> {

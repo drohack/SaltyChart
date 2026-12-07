@@ -43,6 +43,12 @@ export interface ApiFetchOpts {
   budgetMs?: number;
   /** Shown in logs so a warning names the caller. */
   label?: string;
+  /**
+   * Hand a 5xx back as the answer instead of retrying it or throwing, for a
+   * caller that shows the server's own message ("Email is not set up on this
+   * server") rather than "couldn't reach it".
+   */
+  serverErrorIsAnswer?: boolean;
 }
 
 /** Sensible for anything talking to our own backend about local data. */
@@ -65,7 +71,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function apiFetch(
   path: string,
   init: RequestInit = {},
-  { timeoutMs = QUICK, retries = 2, budgetMs = timeoutMs * 2, label = path }: ApiFetchOpts = {}
+  {
+    timeoutMs = QUICK,
+    retries = 2,
+    budgetMs = timeoutMs * 2,
+    label = path,
+    serverErrorIsAnswer = false,
+  }: ApiFetchOpts = {}
 ): Promise<Response> {
   const deadline = Date.now() + budgetMs;
   let last: ApiError | null = null;
@@ -81,6 +93,7 @@ export async function apiFetch(
       if (res.status >= 500) {
         last = new ApiError('http', `${label}: HTTP ${res.status}`, res.status);
         console.warn(`[api] ${label}: HTTP ${res.status} (attempt ${attempt + 1}/${retries + 1})`);
+        if (serverErrorIsAnswer) return res;
         continue; // a 5xx is worth another go; a 4xx is an answer
       }
       return res;
@@ -102,4 +115,32 @@ export async function apiJson<T>(path: string, init?: RequestInit, opts?: ApiFet
   const res = await apiFetch(path, init, opts);
   if (!res.ok) throw new ApiError('http', `${opts?.label ?? path}: HTTP ${res.status}`, res.status);
   return (await res.json()) as T;
+}
+
+/**
+ * A JSON POST whose every answer the caller reads, refusals included.
+ *
+ * Never retried: these send mail, spend codes and rotate tokens. A 5xx comes
+ * back like a 4xx, because its body is the message to show. Throws `ApiError`
+ * only when there was no answer at all (timeout, network). `data` is null when
+ * the body is not JSON - a proxy's HTML error page, say.
+ */
+export async function postJson(
+  path: string,
+  body: unknown,
+  { token, label = path }: { token?: string | null; label?: string } = {}
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const res = await apiFetch(
+    path,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    },
+    { timeoutMs: QUICK, retries: 0, label, serverErrorIsAnswer: true }
+  );
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
 }

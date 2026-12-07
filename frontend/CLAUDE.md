@@ -197,7 +197,8 @@ next one is already at the top.
   account gives the shows, order and nicknames; the other accounts' extra shows
   ("Plus these shows from other users", one checkbox per account) go at the
   bottom in their own account's order, never interleaved, with no nickname.
-  Reads `users-with-ratings` + `/api/public-list`, so hide-from-Compare
+  Reads `users-with-ratings` (through Randomize's `usersWithRatings`, one
+  request per season shared with the nickname auto-check) + `/api/public-list`, so hide-from-Compare
   accounts never appear (an account that turns it on between the two reads,
   a 404, is dropped rather than failing the panel). Choosing the "Copy from"
   account is the decision; the extras are a smaller secondary block, still
@@ -344,7 +345,9 @@ next one is already at the top.
   any order queued on top of it, re-reads the season and rebuilds the rail
   from it (`watchedRank = []`; re-reading alone would keep the unsaved order,
   since the rebuild keys on the SET of ids). Flow 48 step 4 pins one PATCH
-  for two quick arrow presses.
+  for two quick arrow presses. Rank it and un-watch save their order through the
+  same queue, flushed at once, so a move still waiting or in flight can never
+  land after them (flow 61 holds the move's save to make that race certain).
 - **Keys and exits.** `handleModalKey` is a window listener while the pane,
   the upload modal or the expanded ranking is open. **Enter on a focused
   control is that control's own** (a list row, the X, Hide): the lists stay
@@ -596,7 +599,9 @@ account onto a coded path with no reachable inbox. Reopening the modal with a
 stored-but-unverified address lands on the code box rather than forgetting a
 half-finished verification. Changing a password rotates `tokenVersion`, so the
 server hands back a fresh token to keep *this* device signed in while ending
-every other session.
+every other session. The section renders only once `loadAccount()` has
+answered, and the modal calls it every time it opens; flow 60 opens Options
+looking for it, because nothing failed while it was missing.
 
 **`ResetPassword.svelte` has two paths and never guesses which.**
 `/reset-request` decides: a code step, the old one-step form, or a `blocked`
@@ -666,7 +671,8 @@ for the same reason. What lives nowhere else:
   *Include* (the force-include overlay, the only override direction). Every row
   prints its reason in a **Why** column; a reason you have to hover for is
   hidden. The only `<details>` left is the push history, whose open failures
-  also appear above - flow 28 fails if a collapsed section holds show rows.
+  also appear above - flow 28 fails if a collapsed section holds show rows. A
+  failure retried more than once says "tried N times" (`attempts`).
 - **Every TVDB and TMDB id is a link** (`components/ExternalIdLink.svelte`,
   shared with `/admin/matching`). It renders the bare number, so the columns look
   the same, but both pages exist to answer "is this id the right series?" and
@@ -681,7 +687,7 @@ for the same reason. What lives nowhere else:
   September it opened on SUMMER - aired, settled, nothing to do - while FALL sat
   ten days out holding all 33 rows that needed a human. It now switches to the
   coming season `LOOKAHEAD_DAYS` (30 - the one in `AdminMatching.svelte`, not
-  the site-wide 50 in `stores/season.ts`) before it starts: `isWithinAirWindow` lets
+  the site-wide 50 in `lib/seasons.ts`) before it starts: `isWithinAirWindow` lets
   the Sonarr auto-add grab 14 days ahead, and an identity has to be right
   *before* something acts on it, so 30 gives a fortnight of lead over that. An
   explicit `?season=` still wins - `/admin/sonarr` deep-links here.
@@ -748,8 +754,8 @@ for the same reason. What lives nowhere else:
   produced `?season=&year=NaN` and a 400.
 - **Unaired premieres are a blue countdown** (`AirDate`), bold inside the 14-day
   window; an aired date stays quiet.
-- **One English column** in every row table (they share one colgroup and one
-  row component, `SonarrEntryRow`): the backend's `english.label` - `subs` / `dub` / `subs + dub`
+- **One English column** in every row table (every one is a `SonarrEntryTable`:
+  one colgroup, one header, one row component, `SonarrEntryRow`): the backend's `english.label` - `subs` / `dub` / `subs + dub`
   / `no English`, with a count when only some episodes have English - green when
   `ok`, red otherwise, blank when Sonarr does not hold the show. The page never
   computes it. A separate subtitle section existed first and was removed: it hid
@@ -952,9 +958,9 @@ pointed at the first row's title. It is `drag-title-{item.id}` now.
 - The header logo's `?` badge tooltip shows the deployed version - the
   `YYYYMMDD-<sha>` tag injected by CI (`APP_VERSION` build-arg ->
   `VITE_APP_VERSION`); local builds show `dev`.
-- First load uses a **50-day look-ahead** (`LOOKAHEAD_DAYS` in
-  `stores/season.ts` - the admin matching page has its own, 30,
-  `computeInitialSeason()` in `stores/season.ts`): if the next season starts
+- First load uses a **50-day look-ahead** (`LOOKAHEAD_DAYS` and
+  `computeInitialSeason()` in `lib/seasons.ts`; the admin matching page passes
+  its own, 30): if the next season starts
   within 50 days it is shown instead. It was 76, which flipped the default
   two weeks after the current season's premieres - most of a season spent
   looking at one where nothing had aired.

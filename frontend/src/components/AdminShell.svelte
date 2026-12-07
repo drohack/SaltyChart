@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { authToken } from '../stores/auth';
   import { isAdmin } from '../stores/jellyfin';
-  import AdminTabs from './AdminTabs.svelte';
+  import AdminTabs, { type AdminTab } from './AdminTabs.svelte';
+  import { apiFetch, apiJson, QUICK } from '../lib/remote';
 
   /**
    * The frame every admin page sits in: one `<main>`, one `<h1>`, one tab strip,
@@ -28,7 +29,7 @@
    * the **first-run claim** (no admin exists at all) and the **nag** (you are an
    * admin with no verified email, so you have no way back into your own account).
    */
-  export let current: 'connection' | 'matching' | 'sonarr' | 'subtitles' | 'users' | 'status';
+  export let current: AdminTab;
 
   /**
    * `$isAdmin !== false` and not `=== true`: the store is tri-state, and
@@ -53,13 +54,15 @@
   async function loadAccount() {
     if (!$authToken) return;
     try {
-      const res = await fetch('/api/auth/account', {
-        headers: { Authorization: `Bearer ${$authToken}` },
-      });
-      if (res.ok) account = await res.json();
+      account = await apiJson<Account>(
+        '/api/auth/account',
+        { headers: { Authorization: `Bearer ${$authToken}` } },
+        { timeoutMs: QUICK, retries: 0, label: 'auth/account' }
+      );
     } catch {
       // Non-fatal. The gate below still works off the jellyfin status store, so
-      // a failed probe costs the banner, not the page.
+      // a failed probe costs the banner, not the page. apiFetch logs a timeout,
+      // a network error or a 5xx.
     }
   }
 
@@ -73,11 +76,11 @@
     }
     claiming = true;
     try {
-      const res = await fetch('/api/auth/claim-admin', {
+      const res = await apiFetch('/api/auth/claim-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
         body: JSON.stringify({ code: setupCode.trim() }),
-      });
+      }, { timeoutMs: QUICK, retries: 0, label: 'auth/claim-admin', serverErrorIsAnswer: true });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         claimError = data.error || 'That did not work.';

@@ -28,6 +28,7 @@ import { MediaStreamProtocol } from '@jellyfin/sdk/lib/generated-client/models/m
 import { ProfileConditionType } from '@jellyfin/sdk/lib/generated-client/models/profile-condition-type';
 import { ProfileConditionValue } from '@jellyfin/sdk/lib/generated-client/models/profile-condition-value';
 import { SubtitleDeliveryMethod } from '@jellyfin/sdk/lib/generated-client/models/subtitle-delivery-method';
+import { errorSummary } from './safeError';
 
 export interface JellyfinConfig {
   url: string; // no trailing slash
@@ -84,13 +85,7 @@ export function jellyfinAuthHeader(apiKey: string): string {
  * (message, code, HTTP status) and drops everything that could carry a header.
  */
 export function jellyfinErrorInfo(err: any): string {
-  const status = err?.response?.status;
-  const parts = [
-    err?.code,
-    status ? `HTTP ${status}` : null,
-    err?.message,
-  ].filter(Boolean);
-  return parts.length ? parts.join(' ') : String(err);
+  return errorSummary(err);
 }
 
 export function jellyfinAxios(cfg: JellyfinConfig): AxiosInstance {

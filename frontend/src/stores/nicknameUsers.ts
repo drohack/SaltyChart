@@ -8,9 +8,16 @@ export const allUsers = writable<string[]>([]);
 // Stored as a Set for O(1) lookup.
 export const selectedUsers = writable<Set<string>>(new Set());
 
-// When options change (e.g., after login), sync nicknameUserSel -> selectedUsers
+// When the stored selection changes (e.g. after login), sync it to
+// selectedUsers. Only then: options emits on every change to any option (each
+// subtitle slider tick), and a fresh Set re-fetches every reader's nicknames
+// and throws away Randomize's automatic picks for the season.
+let lastSel = '';
 options.subscribe((opt) => {
   if (opt && Array.isArray(opt.nicknameUserSel)) {
+    const key = JSON.stringify(opt.nicknameUserSel);
+    if (key === lastSel) return;
+    lastSel = key;
     selectedUsers.set(new Set(opt.nicknameUserSel));
   }
 });

@@ -22,6 +22,7 @@
 import axios from 'axios';
 import { recordUpstream } from './upstreamHealth';
 import { normalizeTitle } from './animeMatch';
+import { dayOf, premiereDelta } from './episodeMatch';
 
 export interface SkyhookSeries {
   tvdbId: string;
@@ -55,10 +56,10 @@ const PACE_MS = 300;
  */
 const USER_AGENT = 'SaltyChart/1.0 (+https://github.com/drohack/SaltyChart)';
 
-type Fetcher = (url: string) => Promise<any>;
+type Fetcher = (url: string, opts?: { record?: boolean }) => Promise<any>;
 
 let _lastCall = 0;
-const defaultFetch: Fetcher = async (url) => {
+const defaultFetch: Fetcher = async (url, { record = true } = {}) => {
   // Self-pacing lives in the client so no caller can accidentally burst a
   // free public service.
   const wait = _lastCall + PACE_MS - Date.now();
@@ -72,13 +73,15 @@ const defaultFetch: Fetcher = async (url) => {
     // Recorded HERE, at the transport, not in the callers: both of them catch
     // and degrade to an empty result, which is precisely how a 100% failure
     // rate looked like "this show has no schedule" for weeks.
-    void recordUpstream('skyhook', true);
+    if (record) void recordUpstream('skyhook', true);
     return data;
   } catch (err: any) {
-    void recordUpstream('skyhook', false, {
-      reason: err?.message ?? String(err),
-      status: err?.response?.status ?? null,
-    });
+    if (record) {
+      void recordUpstream('skyhook', false, {
+        reason: err?.message ?? String(err),
+        status: err?.response?.status ?? null,
+      });
+    }
     throw err;
   }
 };
@@ -146,10 +149,6 @@ function fresh<T>(hit: { at: number; value: T } | undefined): T | undefined {
   return hit && _now() - hit.at < SKYHOOK_CACHE_TTL_MS ? hit.value : undefined;
 }
 
-function dateStr(v: unknown): string | null {
-  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null;
-}
-
 /** Search results, or `[]` when skyhook could not be asked - see skyhookSearchOutcome. */
 export async function skyhookSearch(term: string): Promise<SkyhookSeries[]> {
   return (await skyhookSearchOutcome(term)) ?? [];
@@ -162,6 +161,17 @@ export async function skyhookSearch(term: string): Promise<SkyhookSeries[]> {
  * must keep its retry clock, or one skyhook outage silently pushes every row it
  * touched back by days.
  */
+/**
+ * The status probe's search: how many series skyhook returns for `term`.
+ * Paced like every call, but never cached, so a forced check really asks, and
+ * never recorded, because the probe loop records the result once, with its
+ * status. Throws what the request threw.
+ */
+export async function skyhookProbeSearch(term: string): Promise<number> {
+  const data = await _fetch(`${BASE}/search/en/?term=${encodeURIComponent(term)}`, { record: false });
+  return Array.isArray(data) ? data.length : 0;
+}
+
 export async function skyhookSearchOutcome(term: string): Promise<SkyhookSeries[] | null> {
   const key = term.trim().toLowerCase();
   const cached = fresh(_searchCache.get(key));
@@ -176,7 +186,7 @@ export async function skyhookSearchOutcome(term: string): Promise<SkyhookSeries[
       out.push({
         tvdbId: String(id),
         title: String(r?.title ?? ''),
-        firstAired: dateStr(r?.firstAired),
+        firstAired: dayOf(r?.firstAired),
       });
     }
     // Only a successful search is cached. A failure must stay retryable for the
@@ -218,7 +228,7 @@ export async function skyhookShowOutcome(tvdbId: string): Promise<SkyhookShow | 
           .map((e: any) => ({
             seasonNumber: e.seasonNumber,
             episodeNumber: e.episodeNumber,
-            airDate: dateStr(e.airDate),
+            airDate: dayOf(e.airDate),
           }))
       : [];
     show = {
@@ -285,11 +295,8 @@ export function seasonPremiereDelta(episodes: SkyhookEpisode[], airDateMs: numbe
   let best: number | null = null;
   for (const e of episodes) {
     if (e.seasonNumber <= 0 || e.episodeNumber !== 1 || !e.airDate) continue;
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(e.airDate);
-    if (!m) continue;
-    const ms = Date.UTC(+m[1], +m[2] - 1, +m[3]);
-    if (!Number.isFinite(ms)) continue;
-    const d = Math.abs(ms - airDateMs);
+    const d = premiereDelta(e.airDate, airDateMs);
+    if (d == null) continue;
     if (best == null || d < best) best = d;
   }
   return best;

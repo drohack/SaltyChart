@@ -1,8 +1,8 @@
 """
 Pre-deploy smoke test: the rate limiters actually limit.
 
-Every limiter in this codebase carries `skip: () => _isDev`, and the dev server
-runs without NODE_ENV - so in the environment the rest of this suite exercises,
+Every limiter in this codebase is built by `perMinuteLimiter` (backend/src/lib/rateLimits.ts),
+which skips when `isDevEnv`, and the dev server runs without NODE_ENV - so in the environment the rest of this suite exercises,
 not one of them is ever consulted. A limiter could be misconfigured to `max: 1`
 (locking everyone out) or effectively disabled, and all 13 other checks would
 still be green.

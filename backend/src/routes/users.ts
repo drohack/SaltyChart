@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../db';
+import { notHiddenFromCompare } from '../lib/compareVisibility';
 
 /**
  * Lightweight public endpoint that returns a list of usernames. Optional
@@ -14,22 +15,15 @@ router.get('/', async (req, res) => {
   const q = (req.query.q as string | undefined)?.trim() ?? '';
 
   try {
-    // Exclude users who opted to hide from compare (keep defaults if no settings)
-    const baseFilter = {
-      OR: [
-        { settings: { hideFromCompare: false } },
-        { settings: null }
-      ]
-    };
     const users = await prisma.user.findMany({
       where: q
         ? {
             AND: [
               { username: { startsWith: q } },
-              baseFilter
+              notHiddenFromCompare
             ]
           }
-        : baseFilter,
+        : notHiddenFromCompare,
       select: { username: true },
       take: 20,
       orderBy: { username: 'asc' }

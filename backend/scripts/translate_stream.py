@@ -20,9 +20,8 @@ time-to-first-segment). Short videos (<=4 chunks / ~30s) skip chunking
 even for the small model. The medium and large-v3 models always use
 full-audio transcription for better quality.
 
-Usage (standalone):
+Usage (standalone; routes/translate.ts falls back to this when the daemon is not up):
   python translate_stream.py check <videoId>      # Check if English subs exist
-  python translate_stream.py translate <videoId>   # Transcribe+translate via Whisper (small model)
 """
 
 import sys
@@ -30,7 +29,6 @@ import json
 import re
 import os
 import subprocess
-import tempfile
 import time
 
 # Seconds between consecutive trailer downloads in the batch scripts.
@@ -285,6 +283,51 @@ def run_verdict(attempted: int, errors: int, kinds=None, aborted: bool = False):
     if gone:
         tail += f", {gone} not on YouTube (retried next run)"
     return 0, f"Done: OK - {attempted - errors} of {attempted} downloaded{tail}"
+
+
+#: An uncached season is fetched from AniList by the backend before it answers,
+#: and a cold fetch under rate-limiting was measured at 186 s (`SEASON` in the
+#: frontend's lib/remote.ts allows 200 s for the same reason).
+SEASON_TIMEOUT_S = 200
+
+
+def fetch_season(api_base: str, season: str, year: int) -> list:
+    """Every anime in a season, read from our own backend's `/api/anime`.
+
+    Never from AniList directly: the backend serves a cached season without
+    asking AniList at all, and fetches an uncached one under its own pacing,
+    whose budget is shared with every viewer. A request sent from here would be
+    invisible to that pacing.
+
+    Retries a refused connection or a 5xx twice; never a timeout, since the
+    backend may still be fetching and a second request only queues behind it.
+    Returns [] after printing an `[ERROR]` line when the backend cannot answer.
+    """
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    query = urllib.parse.urlencode({"season": season, "year": year})
+    url = f"{api_base.rstrip('/')}/api/anime?{query}"
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=SEASON_TIMEOUT_S) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception as e:
+            transient = (isinstance(e, urllib.error.HTTPError) and e.code >= 500) or (
+                isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError)
+                and "timed out" not in str(e.reason))
+            if attempt == 2 or not transient:
+                print(f"  [ERROR] {season} {year}: the season list from {url} failed: {e}",
+                      flush=True)
+                return []
+            wait = (attempt + 1) * 5
+            print(f"  [WARN] {season} {year}: season list failed, retrying in {wait}s: {e}",
+                  flush=True)
+            time.sleep(wait)
+    return []
 
 
 def ensure_ytdlp_current(say=print, timeout_s: int = 300) -> str:
@@ -579,49 +622,6 @@ def transcribe_chunks(model, chunks, tmpdir, full_audio, emit, cancelled=None):
                     os.unlink(chunk_path)
 
 
-def translate_audio(video_id: str, start: float = 0.0):
-    """Standalone mode: download, load model, transcribe, print to stdout."""
-    from concurrent.futures import ThreadPoolExecutor, Future
-
-    def _load_model():
-        from faster_whisper import WhisperModel
-        return WhisperModel("small", device="cpu", compute_type="int8")
-
-    def emit(data):
-        print(json.dumps(data), flush=True)
-
-    try:
-        tmpdir = tempfile.mkdtemp()
-
-        # Start model loading in background while we download audio (native, no
-        # whole-file WAV transcode - chunks are sliced from it on the fly).
-        with ThreadPoolExecutor(max_workers=1) as model_pool:
-            model_future: Future = model_pool.submit(_load_model)
-            full_audio, duration = download_audio(video_id, tmpdir, as_wav=False)
-            model = model_future.result()
-
-        emit({"progress": "transcribing"})
-
-        chunks = generate_chunks(duration, start)
-        transcribe_chunks(model, chunks, tmpdir, full_audio, emit)
-        emit({"done": True})
-
-        # Cleanup
-        if os.path.exists(full_audio):
-            os.unlink(full_audio)
-        os.rmdir(tmpdir)
-
-    except Exception as e:
-        print(json.dumps({"error": str(e)}), flush=True)
-        try:
-            import shutil
-            if 'tmpdir' in dir() and os.path.exists(tmpdir):
-                shutil.rmtree(tmpdir, ignore_errors=True)
-        except Exception:
-            pass
-        sys.exit(1)
-
-
 def main():
     # Show titles carry characters cp1252 cannot encode - a Cyrillic "o" in
     # `Jyuou Mujin Dandivine` is what found this - and Python on Windows encodes
@@ -640,7 +640,7 @@ def main():
         _sys.stderr.reconfigure(encoding='utf-8', errors='replace')
     if len(sys.argv) < 3:
         print(
-            json.dumps({"error": "Usage: translate_stream.py <check|translate> <videoId>"}),
+            json.dumps({"error": "Usage: translate_stream.py check <videoId>"}),
             flush=True,
         )
         sys.exit(1)
@@ -655,8 +655,6 @@ def main():
     if mode == "check":
         result = check_subtitles(video_id)
         print(json.dumps(result), flush=True)
-    elif mode == "translate":
-        translate_audio(video_id)
     else:
         print(json.dumps({"error": f"Unknown mode: {mode}"}), flush=True)
         sys.exit(1)

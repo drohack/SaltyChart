@@ -11,8 +11,10 @@ import { checkAvailability, checkAvailabilityMany, forgetAvailability, mediaConf
 import { loadCastSdk, loadVideoJs, prewarm, playbackInfo, isItemGone } from '../lib/jellyfinPrewarm';
 import { apiFetch, apiJson, QUICK, SEASON, ApiError } from '../lib/remote';
 import { createSaveQueue } from '../lib/saveQueue';
+import { insertAt } from '../lib/rankPlacement';
 import { chosenNicknames, fetchNicknames, wantsNicknames, type Nickname } from '../lib/nicknames';
 import { displayTitle, titleIn } from '../lib/titles';
+import { navigate } from '../lib/navigate';
 
 /** Set when a hide/show write failed and the optimistic change was put back. */
 let hideWriteError = '';
@@ -89,30 +91,34 @@ let hideWriteError = '';
   // Hide / Show all helpers for the Unwatched list
   // --------------------------------------------------------------
 
-  // Derived: whether every unwatched entry is currently hidden.
-  $: allHidden = unwatchedDetailed.length > 0 && unwatchedDetailed.every((it) => it.hidden);
-
   $: hasHidden = unwatchedDetailed.some((it) => it.hidden);
   $: hasVisible = unwatchedDetailed.some((it) => !it.hidden);
 
   // Helper to update hidden flag in bulk
   async function setHiddenForAll(targetHidden: boolean) {
     if (!$authToken) return;
-
     const targets = unwatchedDetailed.filter((it) => it.hidden !== targetHidden);
+    await hideIds(targets.map((t) => t.id), targetHidden);
+  }
 
-    watchList = watchList.map((entry) => {
-      const hit = targets.find((t) => t.id === entry.mediaId);
-      return hit ? { ...entry, hidden: targetHidden } : entry;
-    });
+  /** The on-screen half of a hide or show, ahead of its write. */
+  function setHiddenLocal(ids: number[], hidden: boolean) {
+    const hit = new Set(ids);
+    watchList = watchList.map((e) => (hit.has(e.mediaId) ? { ...e, hidden } : e));
+  }
 
-    // The local change above is optimistic. Until now the write that backs it
-    // was fire-and-forget with `.catch(() => {})`, so a failure left the screen
-    // showing shows as hidden while the server disagreed - reload and they were
-    // all back. Silent data loss, and per-show, so a partial failure left the
-    // list half-applied with nothing to indicate it. Revert what didn't stick.
-    const failed = await writeHidden(targets.map((t) => t.id), targetHidden);
-    if (failed.length) revertHidden(failed, !targetHidden, targets.length);
+  /**
+   * Hide or show these shows: on screen at once, then saved, and whatever the
+   * server did not accept is put back. The write was once fire-and-forget with
+   * `.catch(() => {})`, so a failure left the screen showing shows as hidden
+   * while the server disagreed - reload and they were all back. Silent data
+   * loss, and per-show, so a partial failure left the list half-applied with
+   * nothing to indicate it.
+   */
+  async function hideIds(ids: number[], hidden: boolean) {
+    setHiddenLocal(ids, hidden);
+    const failed = await writeHidden(ids, hidden);
+    if (failed.length) revertHidden(failed, !hidden, ids.length);
   }
 
   /** Persist one hidden flag per show. Returns the ids that did not stick. */
@@ -142,7 +148,12 @@ let hideWriteError = '';
   function revertHidden(ids: number[], back: boolean, attempted: number) {
     const undo = new Set(ids);
     watchList = watchList.map((e) => (undo.has(e.mediaId) ? { ...e, hidden: back } : e));
-    hideWriteError = `Couldn't save ${ids.length} of ${attempted} change${attempted === 1 ? '' : 's'} - put back.`;
+    flashWriteError(`Couldn't save ${ids.length} of ${attempted} change${attempted === 1 ? '' : 's'} - put back.`);
+  }
+
+  /** A failed write's message, shown under the hide controls for 8 s. */
+  function flashWriteError(msg: string) {
+    hideWriteError = msg;
     setTimeout(() => (hideWriteError = ''), 8000);
   }
 
@@ -154,31 +165,45 @@ let hideWriteError = '';
   // for the whole list, so these lookups come from cache.
   let hidingNonLibrary = false;
 
+  /** What the library matcher is asked about a show - every lookup on this page sends this. */
+  function lookupOf(item: any) {
+    return {
+      mediaId: item.id as number,
+      titles: [
+        item.customName,
+        item.title?.english,
+        item.title?.romaji,
+        item.title?.native,
+      ].filter(Boolean) as string[],
+      // Unaired shows are asked too - a file can land before the premiere.
+      airing: { status: item.status, startDate: item.startDate },
+    };
+  }
+
+  /**
+   * Ask the library about every shown Unwatched show, for a bulk hide. One
+   * request, not one per show: `checkAvailabilityMany` omits any entry it
+   * couldn't get a definite answer for, which is exactly the semantics the
+   * bulk hides need - see the "never hide on unknown" note in hideNotInLibrary.
+   * Null when the season changed while it was asked: writing then would hide
+   * the wrong season's shows.
+   */
+  async function lookUpShown() {
+    const forSeason = season;
+    const forYear = year;
+    const visible = unwatchedDetailed.filter((it) => !it.hidden);
+    const results = await checkAvailabilityMany(visible.map(lookupOf));
+    if (season !== forSeason || year !== forYear) return null;
+    return { visible, results };
+  }
+
   async function hideNotInLibrary() {
     if (!$authToken || hidingNonLibrary) return;
     hidingNonLibrary = true;
-    // The lookups below are awaited, so the season could change underneath us
-    // - writing then would hide the wrong season's shows.
-    const forSeason = season;
-    const forYear = year;
     try {
-      const visible = unwatchedDetailed.filter((it) => !it.hidden);
-      // One request, not one per show. `checkAvailabilityMany` omits any entry
-      // it couldn't get a definite answer for, which is exactly the semantics
-      // this function needs - see the "never hide on unknown" note below.
-      const results = await checkAvailabilityMany(
-        visible.map((it) => ({
-          mediaId: it.id,
-          titles: [
-            it.customName,
-            it.title?.english,
-            it.title?.romaji,
-            it.title?.native,
-          ].filter(Boolean),
-          airing: { status: it.status, startDate: it.startDate },
-        }))
-      );
-      if (season !== forSeason || year !== forYear) return;
+      const asked = await lookUpShown();
+      if (!asked) return;
+      const { visible, results } = asked;
       const next = new Map(libraryAvailability);
       for (const [id, info] of results) next.set(id, info.available);
       libraryAvailability = next;
@@ -199,15 +224,7 @@ let hideWriteError = '';
       // disk. Show All undoes a hide.
       const missing = visible.filter((it) => results.get(it.id)?.available === false);
       if (!missing.length) return;
-
-      watchList = watchList.map((entry) =>
-        missing.some((m) => m.id === entry.mediaId) ? { ...entry, hidden: true } : entry
-      );
-      // Same optimistic-write rule as setHiddenForAll: revert whatever the
-      // server didn't accept, rather than leaving the screen and the database
-      // disagreeing until the next reload.
-      const failed = await writeHidden(missing.map((m) => m.id), true);
-      if (failed.length) revertHidden(failed, false, missing.length);
+      await hideIds(missing.map((m) => m.id), true);
     } finally {
       hidingNonLibrary = false;
     }
@@ -231,33 +248,14 @@ let hideWriteError = '';
   async function hideNotEnglish() {
     if (!$authToken || hidingNotEnglish) return;
     hidingNotEnglish = true;
-    const forSeason = season;
-    const forYear = year;
     try {
-      const visible = unwatchedDetailed.filter((it) => !it.hidden);
-      const results = await checkAvailabilityMany(
-        visible.map((it) => ({
-          mediaId: it.id,
-          titles: [
-            it.customName,
-            it.title?.english,
-            it.title?.romaji,
-            it.title?.native,
-          ].filter(Boolean),
-          airing: { status: it.status, startDate: it.startDate },
-        }))
-      );
-      if (season !== forSeason || year !== forYear) return;
+      const asked = await lookUpShown();
+      if (!asked) return;
+      const { visible, results } = asked;
       for (const [id, info] of results) recordEnglish(id, info);
       const notEnglish = visible.filter((it) => isNotEnglish(results.get(it.id)));
       if (!notEnglish.length) return;
-
-      watchList = watchList.map((entry) =>
-        notEnglish.some((m) => m.id === entry.mediaId) ? { ...entry, hidden: true } : entry
-      );
-      // Same optimistic-write rule as the other bulk paths.
-      const failed = await writeHidden(notEnglish.map((m) => m.id), true);
-      if (failed.length) revertHidden(failed, false, notEnglish.length);
+      await hideIds(notEnglish.map((m) => m.id), true);
     } finally {
       hidingNotEnglish = false;
     }
@@ -289,11 +287,8 @@ let hideWriteError = '';
   async function toggleHide(item: any) {
     if (!$authToken) return;
     const targetHidden = !item.hidden;
-
-    watchList = watchList.map((w) =>
-      w.mediaId === item.id ? { ...w, hidden: targetHidden } : w
-    );
-
+    // hideIds spelled out, so this path's revert is its own audited line.
+    setHiddenLocal([item.id], targetHidden);
     const failed = await writeHidden([item.id], targetHidden);
     if (failed.length) revertHidden(failed, !targetHidden, 1);
   }
@@ -316,14 +311,7 @@ let hideWriteError = '';
   let JellyfinPlayerModal: any = null;
 
   $: if (showModal && selected) {
-    const id = selected.id;
-    const titles = [
-      selected.customName,
-      selected.title?.english,
-      selected.title?.romaji,
-      selected.title?.native,
-    ].filter(Boolean);
-    const airing = { status: selected.status, startDate: selected.startDate };
+    const { mediaId: id, titles, airing } = lookupOf(selected);
     watchInfo = null;
     // Reopening a show must not land in the picker someone left open on a
     // previous one - the state belongs to this pane, not the page.
@@ -345,7 +333,7 @@ let hideWriteError = '';
         // touches the HLS manifest, is jellyfinPrewarm.ts's module header.
         if (info.available && info.itemId && info.mediaSourceId) {
           loadPlayerModal();
-          void warmOrHeal(id, titles as string[], airing, info);
+          void warmOrHeal(id, titles, airing, info);
         }
         // Cached "not available" -> re-check live, so a show downloaded a
         // minute ago appears without waiting out the cache TTLs - an unaired
@@ -397,14 +385,8 @@ let hideWriteError = '';
   /** The player found its item gone: look the show up again and reopen once on the new one. */
   async function onItemGone() {
     if (!selected || !watchInfo) return;
-    const titles = [
-      selected.customName,
-      selected.title?.english,
-      selected.title?.romaji,
-      selected.title?.native,
-    ].filter(Boolean) as string[];
-    const airing = { status: selected.status, startDate: selected.startDate };
-    const healed = await warmOrHeal(selected.id, titles, airing, watchInfo);
+    const { mediaId, titles, airing } = lookupOf(selected);
+    const healed = await warmOrHeal(mediaId, titles, airing, watchInfo);
     if (!healed) return; // the player's own message stays up
     showPlayer = false;
     await tick();
@@ -528,76 +510,62 @@ let hideWriteError = '';
     }
   }
 
-  /** Undo - put the entry back to whatever the matcher works out on its own. */
-  async function clearPick() {
-    if (!selected) return;
-    const id = selected.id;
-    const titles = [
-      selected.customName, selected.title?.english,
-      selected.title?.romaji, selected.title?.native,
-    ].filter(Boolean) as string[];
-    const airing = { status: selected.status, startDate: selected.startDate };
-    pickBusy = true;
-    pickError = '';
-    try {
-      await apiJson('/api/jellyfin/identity/unpick', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-        body: JSON.stringify({ mediaId: id }),
-      }, { label: 'randomize/identity-unpick', timeoutMs: QUICK, retries: 0 });
-      closePicker();
-      const info = await checkAvailability(id, titles, true, airing);
-      if (selected?.id !== id) return;
-      watchInfo = info;
-    } catch (e) {
-      const err = e as ApiError;
-      pickError = err?.kind === 'http' && err.status === 409
-        ? 'An admin has already settled this one.'
-        : "Couldn't reset that match.";
-      pickBusy = false;
-    }
-  }
-
-  async function pickLibraryItem(opt: PickOption) {
-    if (!selected) return;
-    const id = selected.id;
-    const titles = [
-      selected.customName,
-      selected.title?.english,
-      selected.title?.romaji,
-      selected.title?.native,
-    ].filter(Boolean) as string[];
-    const airing = { status: selected.status, startDate: selected.startDate };
+  /**
+   * Send a pick or its undo for the open show, then re-resolve it so the Watch
+   * button points at what the match is now. `fresh` bypasses both caches; the
+   * pane's own staleness guard applies because the viewer may have moved on
+   * while this was in flight. Returns the new answer, or null when there is
+   * none to act on (it failed - `pickError` says why - or another show is open).
+   */
+  async function submitPick(
+    path: string,
+    extra: Record<string, unknown>,
+    label: string,
+    failMsg: string
+  ): Promise<MediaAvailability | null> {
+    if (!selected) return null;
+    const { mediaId: id, titles, airing } = lookupOf(selected);
     pickBusy = true;
     pickError = '';
     try {
       await apiJson(
-        '/api/jellyfin/identity/pick',
+        path,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${$authToken}` },
-          body: JSON.stringify({ mediaId: id, itemId: opt.itemId }),
+          body: JSON.stringify({ mediaId: id, ...extra }),
         },
-        { label: 'randomize/identity-pick', timeoutMs: QUICK, retries: 0 }
+        { label, timeoutMs: QUICK, retries: 0 }
       );
       closePicker();
-      // Re-resolve so the Watch button points at the picked show's episode.
-      // `fresh` bypasses both caches; the pane's own staleness guard applies
-      // because the viewer may have moved on while this was in flight.
       const info = await checkAvailability(id, titles, true, airing);
-      if (selected?.id !== id) return;
+      if (selected?.id !== id) return null;
       watchInfo = info;
-      if (info.available && info.itemId && info.mediaSourceId) {
-        void loadPlayerModal();
-        prewarm(info.itemId, info.mediaSourceId);
-      }
+      return info;
     } catch (e) {
       const err = e as ApiError;
       pickError =
         err?.kind === 'http' && err.status === 409
           ? 'An admin has already settled this one.'
-          : "Couldn't save that pick.";
+          : failMsg;
+      return null;
+    } finally {
       pickBusy = false;
+    }
+  }
+
+  /** Undo - put the entry back to whatever the matcher works out on its own. */
+  async function clearPick() {
+    await submitPick('/api/jellyfin/identity/unpick', {}, 'randomize/identity-unpick',
+      "Couldn't reset that match.");
+  }
+
+  async function pickLibraryItem(opt: PickOption) {
+    const info = await submitPick('/api/jellyfin/identity/pick', { itemId: opt.itemId },
+      'randomize/identity-pick', "Couldn't save that pick.");
+    if (info?.available && info.itemId && info.mediaSourceId) {
+      void loadPlayerModal();
+      prewarm(info.itemId, info.mediaSourceId);
     }
   }
 
@@ -628,6 +596,11 @@ let hideWriteError = '';
   let unwatchedCollapsed = true;
   let watchedCollapsed = true;
 
+  // Tailwind's `lg`: from here up the lists dock beside the wheel instead of
+  // sliding over the page as drawers.
+  const DESKTOP_QUERY = '(min-width: 1024px)';
+  const isDesktop = () => window.matchMedia(DESKTOP_QUERY).matches;
+
   // After the first spin the page is "in session": the Unwatched list tucks
   // into a pull-out strip and the show pane replaces the wheel in place.
   let sessionMode = false;
@@ -655,7 +628,7 @@ let hideWriteError = '';
   // assignments it can SEE, and one made inside this function ran after such a
   // copy, so the list tucked while the strip still said "Hide".
   function closeListsForShow() {
-    if (window.matchMedia('(min-width: 1024px)').matches) sessionMode = true;
+    if (isDesktop()) sessionMode = true;
     else {
       unwatchedCollapsed = true;
       watchedCollapsed = true;
@@ -679,7 +652,7 @@ let hideWriteError = '';
   function tuckUnwatched() {
     // Phones: the list slides over the page and this just closes it. Desktop:
     // the same tucked state the first spin produces, without spinning.
-    if (window.matchMedia('(min-width: 1024px)').matches) sessionMode = true;
+    if (isDesktop()) sessionMode = true;
     else unwatchedCollapsed = true;
   }
   // Changing season starts setup again - the Unwatched list docks back
@@ -693,7 +666,7 @@ let hideWriteError = '';
   $: endSession(season, year);
 
   onMount(() => {
-    if (window.matchMedia('(min-width: 1024px)').matches) {
+    if (isDesktop()) {
       unwatchedCollapsed = false;
       watchedCollapsed = false;
     }
@@ -758,8 +731,7 @@ let hideWriteError = '';
 
     // If user somehow reached this page while logged-out, kick back home
     if (typeof window !== 'undefined' && window.location.pathname === '/random') {
-      history.replaceState({}, '', '/');
-      dispatchEvent(new PopStateEvent('popstate'));
+      navigate('/', { replace: true });
     }
   }
 
@@ -831,18 +803,16 @@ let hideWriteError = '';
 
   onMount(async () => {
     try {
-      const res = await fetch('/api/list/users-with-nicknames');
-      if (res.ok) {
-        let users: string[] = await res.json();
+      let users = await apiJson<string[]>('/api/list/users-with-nicknames', {},
+        { timeoutMs: QUICK, label: 'users with nicknames' });
 
-        // Exclude the currently-logged in user from the selectable list so the
-        // panel only shows *other* users.  (The active user will always see
-        // their own custom names regardless of this filter.)
-        const self = get(activeUserName);
-        if (self) users = users.filter((u) => u !== self);
+      // Exclude the currently-logged in user from the selectable list so the
+      // panel only shows *other* users.  (The active user will always see
+      // their own custom names regardless of this filter.)
+      const self = get(activeUserName);
+      if (self) users = users.filter((u) => u !== self);
 
-        nicknameAllUsers.set(users);
-      }
+      nicknameAllUsers.set(users);
     } catch (err) {
       console.error('Failed to fetch nickname user list', err);
     }
@@ -856,14 +826,34 @@ let hideWriteError = '';
   // when its id no longer matches - prevents rapid season-switch races from
   // applying the wrong season's selection.
   let _autoSelectReqId = 0;
+
+  /**
+   * Who has a list for this season. Both the nickname auto-check and the
+   * copy-list panel need it, and the endpoint sits behind the 60/min public
+   * limiter, so the season on screen is asked once and both share the answer.
+   * Only the latest season is kept, so coming back to one asks again; a
+   * failed read is forgotten, so Retry asks again too.
+   */
+  let _rated: { key: string; promise: Promise<string[]> } | null = null;
+  function usersWithRatings(s: string, y: number): Promise<string[]> {
+    const key = `${s}-${y}`;
+    if (_rated?.key !== key) {
+      const promise = apiJson<string[]>(`/api/list/users-with-ratings?season=${s}&year=${y}`, {},
+        { timeoutMs: QUICK, label: 'users with ratings' });
+      _rated = { key, promise };
+      promise.catch(() => {
+        if (_rated?.promise === promise) _rated = null;
+      });
+    }
+    return _rated!.promise;
+  }
+
   async function autoSelectByRatings(s: Season, y: number) {
     const nickUsers = get(nicknameAllUsers);
     if (nickUsers.length === 0) return;
     const reqId = ++_autoSelectReqId;
     try {
-      const res = await fetch(`/api/list/users-with-ratings?season=${s}&year=${y}`);
-      if (reqId !== _autoSelectReqId || !res.ok) return;
-      const ratedUsers: string[] = await res.json();
+      const ratedUsers = await usersWithRatings(s, y);
       if (reqId !== _autoSelectReqId) return; // stale response - discard
       const self = get(activeUserName);
       const toSelect = ratedUsers.filter((u) => u !== self && nickUsers.includes(u));
@@ -958,22 +948,11 @@ let hideWriteError = '';
     }
   }
 
-  // Separate entries into watched/unwatched for easier handling.
-  //  * watchedEntries is needed for the ranking sidebar.
-  //  * We no longer hide watched shows from the left sidebar - that list now
-  //    shows *all* items but greys-out the ones already watched.
-
+  // The Watched rail is seeded from watchedEntries. The wheel is exactly the
+  // Unwatched list's shown rows, so its slices and the "N shown" count can
+  // never disagree, and it never spins on a watched or hidden show.
   $: watchedEntries = watchList.filter((w) => w.watched);
-$: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
-
-  // Build wheel items with full anime data, but only for entries that have
-  // NOT been watched yet so we never spin on already-watched shows.
-  $: wheelItems = unwatchedEntries
-    .map((w) => {
-      const data = anime.find((a) => a.id === w.mediaId);
-      return data ? { ...data, customName: w.customName ?? null } : null;
-    })
-    .filter(Boolean);
+  $: wheelItems = unwatchedDetailed.filter((it) => !it.hidden);
 
   // Warm the availability cache for every wheel item as soon as the
   // list is ready, so the pane's Watch button is there instantly instead of
@@ -989,7 +968,7 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
    * Deliberately a plain function, not an assignment inside the `$:` block
    * below: Svelte treats a reactive statement that writes one of its own
    * dependencies as needing "extra invalidations", so every single response
-   * marked `watchList`/`anime`/`unwatchedEntries`/`wheelItems` dirty and
+   * marked `watchList`/`anime`/`wheelItems` and the lists behind it dirty and
    * re-ran this block - one full recompute of the wheel pipeline per show.
    */
   function recordAvailability(id: number, available: boolean) {
@@ -1010,26 +989,13 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
   }
 
   /**
-   * Extracted from the reactive block below so the Retry button can call it.
-   * Previously the only thing that could trigger a lookup was `wheelItems`
-   * changing, so a failed check stayed failed for as long as the page was open
-   * - the page had no way back short of a reload.
+   * A function, not only the reactive block below, so the Retry button can
+   * call it: otherwise a lookup runs only when `wheelItems` changes, and a
+   * failed check stays failed until a reload.
    */
   function refreshLibraryAvailability() {
     if (!wheelItems.length) return;
-    checkAvailabilityMany(
-      wheelItems.map((item) => ({
-        mediaId: item.id,
-        titles: [
-          item.customName,
-          item.title?.english,
-          item.title?.romaji,
-          item.title?.native,
-        ].filter(Boolean),
-        // Unaired shows are asked too - a file can land before the premiere.
-        airing: { status: item.status, startDate: item.startDate },
-      }))
-    )
+    checkAvailabilityMany(wheelItems.map(lookupOf))
       .then((results) => {
         for (const [mediaId, info] of results) {
           // Definite answers only - the unknown invariant is spelled out on the
@@ -1039,10 +1005,6 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
         }
       })
       .catch(() => {});
-  }
-
-  function retryLibraryCheck() {
-    refreshLibraryAvailability();
   }
 
   $: if (wheelItems.length) refreshLibraryAvailability();
@@ -1060,11 +1022,8 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
   $: unwatchedHiddenCount = unwatchedDetailed.filter((it) => it.hidden).length;
   $: unwatchedShownCount = unwatchedDetailed.length - unwatchedHiddenCount;
 
-  // (Watched ranking is handled separately - see watchedRank below)
-
-  // Detailed list used for the left sidebar.  It now shows *all* shows in the
-  // watch list (both watched & unwatched) so users can always see the full
-  // season list.
+  // Every list entry joined with its season data; an entry the season data
+  // lacks is left out. The Watched rail is built separately (watchedRank below).
   $: fullDetailed = watchList
     .map((w) => {
       const data = anime.find((a) => a.id === w.mediaId);
@@ -1072,36 +1031,42 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
         ? {
             ...data,
             customName: w.customName ?? null,
-            watched: w.watched ?? Boolean(w.watchedAt),
+            watched: w.watched,
             hidden: Boolean(w.hidden)
           }
         : null;
     })
     .filter(Boolean);
 
-  // Filtered list for the sidebar: only items that are still UNwatched.
+  // The Unwatched list: every show not yet watched, hidden ones included.
   $: unwatchedDetailed = fullDetailed.filter((i) => !i.watched);
 
-  // Apply sorting based on user selection
-  $: unwatchedSorted = (() => {
-    const list = [...unwatchedDetailed]; // Create a copy to avoid mutating original
+  // The language is an argument so the A-Z order follows a title-language change.
+  $: unwatchedSorted = sortUnwatched(unwatchedDetailed, unwatchedSortMode, $options.titleLanguage);
 
-    if (unwatchedSortMode === 'alphabetical') {
-      list.sort((a, b) => {
-        const titleA = getDisplayTitle(a).toLowerCase();
-        const titleB = getDisplayTitle(b).toLowerCase();
-        return titleA.localeCompare(titleB);
-      });
-    }
-    // For 'rank' mode, keep the original order (no sorting needed)
-
-    return list;
-  })();
+  /** 'rank' keeps the list's own order; 'alphabetical' sorts by the title shown. */
+  function sortUnwatched(items: any[], mode: 'rank' | 'alphabetical', lang: string): any[] {
+    if (mode !== 'alphabetical') return [...items];
+    return [...items].sort((a, b) =>
+      displayTitle(a, lang).toLowerCase().localeCompare(displayTitle(b, lang).toLowerCase())
+    );
+  }
 
   // Client-side ranking list for watched items.  Initially seeded from
-  // watchedDetailed (sorted by watchedAt) and updated whenever the user
-  // drags items in the ranking sidebar.
+  // watchedEntries (by watchedRank, then watchedAt) and updated whenever the
+  // user moves items in the ranking sidebar.
   let watchedRank: any[] = [];
+
+  /** One Watched-rail row: the show's season data plus its list entry's watched fields. */
+  function railRow(data: any, entry: any) {
+    return {
+      ...data,
+      customName: entry.customName ?? null,
+      watchedAt: entry.watchedAt ?? null,
+      watched: true,
+      watchedRank: entry.watchedRank ?? null,
+    };
+  }
 
   // Seed watchedRank whenever the underlying watched list changes *and* the
   // rank array does not already include the same set of IDs.  This preserves
@@ -1115,15 +1080,7 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
       const detailed = watchedEntries
         .map((w) => {
           const data = anime.find((a) => a.id === w.mediaId);
-          return data
-            ? {
-                ...data,
-                customName: w.customName ?? null,
-                watchedAt: w.watchedAt ?? null,
-                watched: true,
-                watchedRank: w.watchedRank ?? null
-              }
-            : null;
+          return data ? railRow(data, w) : null;
         })
         .filter(Boolean)
         .sort((a, b) => {
@@ -1139,17 +1096,12 @@ $: unwatchedEntries = watchList.filter((w) => !w.watched && !w.hidden);
     }
   }
 
-  // Derived values for wheel rendering
-import SliceWorker from '../workers/slice-worker?worker';
-
-
   import WatchedRankingSidebar from '../components/WatchedRankingSidebar.svelte';
   import RankingExpanded from '../components/RankingExpanded.svelte';
   import CopyListPanel from '../components/CopyListPanel.svelte';
   import WatchControl from '../components/WatchControl.svelte';
   import NicknameList from '../components/NicknameList.svelte';
 import { onDestroy } from 'svelte';
-const sliceWorker: Worker = new SliceWorker();
 
   // -----------------------------
   // Audio helpers (ping + tick)
@@ -1244,8 +1196,6 @@ const sliceWorker: Worker = new SliceWorker();
      *   - Gentle low-pass filter sweeps on each note.
      *   - Reduced gain so it sits underneath the UI sounds.
      */
-
-    if (!audioCtx) return;
 
     const notes = [523.25, 659.25, 783.99, 1046.5]; // C-major arpeggio
 
@@ -1343,23 +1293,13 @@ const sliceWorker: Worker = new SliceWorker();
     }, 5000);
   }
 
-  let sliceAngle = 0;
-  let sliceData: { start: number; end: number; color: string }[] = [];
-
-  sliceWorker.onmessage = (ev) => {
-    sliceAngle = ev.data.sliceAngle;
-    sliceData = ev.data.sliceData;
-  };
-
-  // Only recompute slice angles when item COUNT changes - not on name/visibility updates
-  let _lastWheelCount = -1;
-  $: {
-    const count = wheelItems.length;
-    if (count !== _lastWheelCount) {
-      _lastWheelCount = count;
-      sliceWorker.postMessage({ count });
-    }
-  }
+  // The slices depend only on how many shows there are, and a primitive that
+  // is assigned its old value does not invalidate - so a rename or a hide that
+  // keeps the count redraws nothing.
+  $: wheelCount = wheelItems.length;
+  $: sliceAngle = wheelCount ? 360 / wheelCount : 0;
+  $: sliceColors = Array.from({ length: wheelCount }, (_, i) => `hsl(${(i * 360) / wheelCount},80%,55%)`);
+  $: slicePath = arcPath(0, 0, 50, 0, sliceAngle);
 
   // radial distance for label (in SVG units, radius is 50)
   const LABEL_R_OUTER = 48; // near rim
@@ -1547,9 +1487,8 @@ function handleModalKey(e: KeyboardEvent) {
 // Clean-up in case the component is destroyed while the pane is open
 onDestroy(() => {
   window.removeEventListener('keydown', handleModalKey);
-  // Both are created per visit; without these every trip to /random left one
-  // more worker thread and audio context running behind the page.
-  sliceWorker.terminate();
+  // Created per visit; without this every trip to /random left one more audio
+  // context running behind the page.
   audioCtx?.close().catch(() => {});
 });
 
@@ -1602,12 +1541,10 @@ $: {
     // to the episode (closeWatchedDrawer resumes what this paused). Leaving the
     // drawer shut made a phone close the show, open the list and find the show
     // by hand - the owner's complaint, 2026-10-20.
-    if (window.matchMedia('(min-width: 1024px)').matches) {
+    if (isDesktop()) {
       watchedCollapsed = false;
     } else {
-      const v = inlineVideo();
-      pausedByRank = !!v && !v.paused;
-      if (pausedByRank) v!.pause();
+      pausedByRank = pauseInline();
       unwatchedCollapsed = true;
       watchedCollapsed = false;
     }
@@ -1620,8 +1557,7 @@ $: {
   /** The Watched drawer's close tab (phones and tablets): back to the show, playing again if Rank it paused it. */
   function closeWatchedDrawer() {
     watchedCollapsed = true;
-    const v = inlineVideo();
-    if (pausedByRank && v) void v.play().catch(() => {});
+    resumeInline(pausedByRank);
     pausedByRank = false;
   }
   // The live rank of the show being placed, for the label in Rank it's spot.
@@ -1663,8 +1599,7 @@ $: {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch (err) {
       console.error('[Randomize] rank order not saved', err);
-      hideWriteError = "Couldn't save the new order - put back.";
-      setTimeout(() => (hideWriteError = ''), 8000);
+      flashWriteError("Couldn't save the new order - put back.");
       // The server is the truth: an order queued on top of this one goes
       // too. Re-reading alone would not put the rail back - `watchedRank` is
       // rebuilt only when its SET of ids changes, and a reorder never changes
@@ -1685,77 +1620,49 @@ $: {
   function inlineVideo(): HTMLVideoElement | null {
     return document.querySelector('[data-video-box] video');
   }
-  function openRanking() {
+  /** Pause the pane's episode if it is playing. True when this call paused it. */
+  function pauseInline(): boolean {
     const v = inlineVideo();
-    pausedByExpand = !!v && !v.paused;
-    if (pausedByExpand) v!.pause();
+    if (!v || v.paused) return false;
+    v.pause();
+    return true;
+  }
+  /** Play the pane's episode again, but only if this page was what paused it. */
+  function resumeInline(pausedHere: boolean) {
+    const v = inlineVideo();
+    if (pausedHere && v) void v.play().catch(() => {});
+  }
+  function openRanking() {
+    pausedByExpand = pauseInline();
     closeListsForShow();
     rankExpanded = true;
   }
   function collapseRanking() {
     rankExpanded = false;
-    const v = inlineVideo();
-    if (pausedByExpand && v) void v.play().catch(() => {});
+    resumeInline(pausedByExpand);
     pausedByExpand = false;
   }
 
-  function handleSpinImageFile(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
+  /** Read a picked or dropped image into a data URL and hand it to `set`. */
+  function readImage(file: File | undefined, set: (url: string) => void) {
     if (!file) return;
     imageStoreError = null; // a fresh pick clears a previous "too large"
-
     const reader = new FileReader();
-    reader.onload = (evt) => {
-      spinButtonImage = evt.target?.result as string;
-    };
+    reader.onload = (evt) => set(evt.target?.result as string);
     reader.readAsDataURL(file);
   }
-
-  function handleBackgroundImageFile(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    imageStoreError = null; // a fresh pick clears a previous "too large"
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      backgroundImage = evt.target?.result as string;
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function handleSpinImageDrop(e: DragEvent) {
+  const pickedFile = (e: Event) => (e.target as HTMLInputElement).files?.[0];
+  /** The dropped file, if it is an image. */
+  function droppedImage(e: DragEvent): File | undefined {
     e.preventDefault();
-    const target = e.currentTarget as HTMLElement;
-    target.classList.remove('border-primary');
-
+    (e.currentTarget as HTMLElement).classList.remove('border-primary');
     const file = e.dataTransfer?.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    imageStoreError = null; // a fresh pick clears a previous "too large"
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      spinButtonImage = evt.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+    return file?.type.startsWith('image/') ? file : undefined;
   }
-
-  function handleBackgroundImageDrop(e: DragEvent) {
-    e.preventDefault();
-    const target = e.currentTarget as HTMLElement;
-    target.classList.remove('border-primary');
-
-    const file = e.dataTransfer?.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    imageStoreError = null; // a fresh pick clears a previous "too large"
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      backgroundImage = evt.target?.result as string;
-    };
-    reader.readAsDataURL(file);
-  }
+  const handleSpinImageFile = (e: Event) => readImage(pickedFile(e), (url) => (spinButtonImage = url));
+  const handleBackgroundImageFile = (e: Event) => readImage(pickedFile(e), (url) => (backgroundImage = url));
+  const handleSpinImageDrop = (e: DragEvent) => readImage(droppedImage(e), (url) => (spinButtonImage = url));
+  const handleBackgroundImageDrop = (e: DragEvent) => readImage(droppedImage(e), (url) => (backgroundImage = url));
 
   /** Toggle watched flag for a given mediaId */
   async function toggleWatched(id: number, watched: boolean) {
@@ -1811,53 +1718,21 @@ $: {
     }
 
     // Keep the watchedRank sidebar in sync immediately so the user sees the
-    // new entry without waiting for the reactive regeneration to kick in.
+    // new entry without waiting for the reactive regeneration to kick in. The
+    // rail's order is its array order; nothing reads a row's own watchedRank
+    // once the rail is seeded, so the other rows are not renumbered.
     if (watched) {
       // Avoid duplicates in case the item is already present.
       if (!watchedRank.some((it) => it.id === id)) {
         const data = anime.find((a) => a.id === id);
         const entry = watchList.find((w) => w.mediaId === id);
         if (data && entry) {
-          const addToTop = $options.addWatchedTo === 'TOP';
-
-          if (addToTop) {
-            // Add new item at the beginning and update all ranks
-            watchedRank = [
-              {
-                ...data,
-                customName: entry.customName ?? null,
-                watched: true,
-                watchedAt: entry.watchedAt ?? null,
-                watchedRank: 0
-              },
-              ...watchedRank.map((item) => ({
-                ...item,
-                watchedRank: (item.watchedRank ?? 0) + 1
-              }))
-            ];
-          } else {
-            // Add new item at the end
-            watchedRank = [
-              ...watchedRank,
-              {
-                ...data,
-                customName: entry.customName ?? null,
-                watched: true,
-                watchedAt: entry.watchedAt ?? null,
-                watchedRank: watchedRank.length
-              }
-            ];
-          }
+          const at = $options.addWatchedTo === 'TOP' ? 0 : watchedRank.length;
+          watchedRank = insertAt(watchedRank, railRow(data, entry), at);
         }
       }
     } else {
-      // Remove from local ranking list when un-watched and renormalize ranks
-      watchedRank = watchedRank
-        .filter((it) => it.id !== id)
-        .map((item, index) => ({
-          ...item,
-          watchedRank: index
-        }));
+      watchedRank = watchedRank.filter((it) => it.id !== id);
     }
 
     if ($authToken) {
@@ -1868,8 +1743,7 @@ $: {
       // server is the truth, and the optimistic state above touched two lists.
       const fail = (err: unknown) => {
         console.error('[Randomize] watched change not saved', err);
-        hideWriteError = "Couldn't save that change - put back.";
-        setTimeout(() => (hideWriteError = ''), 8000);
+        flashWriteError("Couldn't save that change - put back.");
         void fetchBoth();
       };
       try {
@@ -1886,18 +1760,13 @@ $: {
         // Persist the full watched-rank ordering too. /watched alone always
         // stores the new row at the bottom server-side, which would discard the
         // TOP placement (and the renormalized order after an unwatch) the user
-        // just saw. Mirrors the drag handler's rank PATCH.
+        // just saw. Through the same queue as a move, sent now: it replaces a
+        // move still waiting (this order already contains it) and goes after
+        // one already sent, so an older order can never land last.
         const idOrder = watchedRank.map((it) => it.id);
         if (idOrder.length) {
-          const rank = await apiFetch('/api/list/rank', {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${$authToken}`
-            },
-            body: JSON.stringify({ season, year, ids: idOrder })
-          }, { timeoutMs: QUICK, retries: 0, label: 'watched rank' });
-          if (!rank.ok) return fail(`rank HTTP ${rank.status}`);
+          rankSaves.queue({ season, year, ids: idOrder });
+          await rankSaves.flush();
         }
       } catch (err) {
         fail(err);
@@ -1918,13 +1787,6 @@ $: {
     return `M ${cx} ${cy} L ${startPt.x} ${startPt.y} A ${r} ${r} 0 ${large} 1 ${endPt.x} ${endPt.y} Z`;
   }
 
-  function getDisplayTitle(item: any): string {
-    return displayTitle(item, $options.titleLanguage);
-  }
-  // Like getDisplayTitle, but ignores any customName.
-  function getBaseTitle(item: any): string {
-    return titleIn(item.title, $options.titleLanguage);
-  }
   // For the show pane - these ignore the user's title-language preference.
   function getEnglishTitle(item: any): string {
     return titleIn(item.title, 'ENGLISH');
@@ -1940,8 +1802,8 @@ $: {
     const romaji = normalizeTitle(getRomajiTitle(item));
     return english === romaji;
   }
-  function shortTitle(item: any): string {
-    const title = getDisplayTitle(item);
+  function shortTitle(item: any, lang: string): string {
+    const title = displayTitle(item, lang);
     return title.length > LABEL_CHAR_LIMIT ? title.slice(0, LABEL_CHAR_LIMIT - 1) + '...' : title;
 }
 
@@ -1986,7 +1848,7 @@ $: {
              Upload Images button instead - with no list, neither has anything
              to act on yet. -->
         <div class="relative z-[31] w-full xl:pr-52">
-          <CopyListPanel {season} {year} {anime} token={$authToken} self={$activeUserName} on:copied={fetchBoth} />
+          <CopyListPanel {season} {year} {anime} token={$authToken} self={$activeUserName} {usersWithRatings} on:copied={fetchBoth} />
         </div>
       {:else if !wheelItems.length}
         <div class="mt-24 text-center opacity-70">My List for this season is empty.</div>
@@ -2036,15 +1898,14 @@ $: {
         }}
       >
         <!-- draw slices -->
-        {#each sliceData as s}
-          <g transform="rotate({s.start})">
-            <path d={arcPath(0, 0, 50, 0, sliceAngle)} fill={s.color} />
+        {#each sliceColors as color, i}
+          <g transform="rotate({i * sliceAngle})">
+            <path d={slicePath} fill={color} />
           </g>
         {/each}
 
         <!-- draw labels on top -->
         {#each wheelItems as item, i (item.id)}
-          {#key $options.titleLanguage + '-' + item.id}
           <!-- rotate label to centre of slice.
                Polar helper uses 0 deg at 12 o'clock, but CSS/SVG rotate() uses 0 deg at 3 o'clock -> offset -90 deg -->
           <g transform={`rotate(${sliceAngle * i + sliceAngle / 2 - 90})`}>
@@ -2055,10 +1916,9 @@ $: {
               alignment-baseline="middle"
               transform={`rotate(180) translate(-${LABEL_R_OUTER},0)`}
               style="pointer-events:none;user-select:none;-webkit-user-select:none;stroke:#000;stroke-width:.25;paint-order:stroke;white-space:pre;">
-              {shortTitle(item)}
+              {shortTitle(item, $options.titleLanguage)}
             </text>
           </g>
-          {/key}
         {/each}
         </svg>
       </div>
@@ -2109,13 +1969,11 @@ $: {
           <div class="flex items-center justify-between mb-2">
             <h3 class="text-lg font-bold text-center md:text-left">
               Unwatched
-              {#if unwatchedDetailed.length}
-                <span
-                  class="text-xs font-normal opacity-60 whitespace-nowrap"
-                  data-unwatched-counts
-                  title="Shown are on the wheel; hidden ones stay in your list but the wheel skips them"
-                >{unwatchedShownCount} shown, {unwatchedHiddenCount} hidden</span>
-              {/if}
+              <span
+                class="text-xs font-normal opacity-60 whitespace-nowrap"
+                data-unwatched-counts
+                title="Shown are on the wheel; hidden ones stay in your list but the wheel skips them"
+              >{unwatchedShownCount} shown, {unwatchedHiddenCount} hidden</span>
             </h3>
 
             <!-- Hide tab (mobile only) -->
@@ -2218,7 +2076,7 @@ $: {
                 {:else if $libraryStatus === 'unreachable'}
                   <span class="text-xs text-warning flex items-center gap-2" data-library-status="unreachable">
                     Can't reach the media server
-                    <button type="button" class="btn btn-xs btn-outline normal-case" on:click={retryLibraryCheck}>
+                    <button type="button" class="btn btn-xs btn-outline normal-case" on:click={refreshLibraryAvailability}>
                       Retry
                     </button>
                   </span>
@@ -2233,22 +2091,18 @@ $: {
             <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
             <li
               class={`flex items-center gap-3 group transition rounded p-1 ${
-                item.watched
-                  ? 'opacity-40 pointer-events-none'
-                  : item.hidden
-                  ? 'opacity-40'
-                  : 'cursor-pointer hover:bg-primary/20 hover:shadow-md'
+                item.hidden ? 'opacity-40' : 'cursor-pointer hover:bg-primary/20 hover:shadow-md'
               }`}
               role="button"
-              tabindex={item.watched || item.hidden ? -1 : 0}
+              tabindex={item.hidden ? -1 : 0}
               on:click={() => {
-                if (!item.watched && !item.hidden) {
+                if (!item.hidden) {
                   selected = item;
                   showModal = true;
                 }
               }}
               on:keydown={(e) => {
-                if ((e.key === 'Enter' || e.key === ' ') && !item.watched && !item.hidden) {
+                if ((e.key === 'Enter' || e.key === ' ') && !item.hidden) {
                   e.preventDefault();
                   selected = item;
                   showModal = true;
@@ -2262,14 +2116,12 @@ $: {
                 loading="lazy"
               />
 
-              {#key $options.titleLanguage + '-' + item.id}
-                <span
-                  class="text-sm flex-1 min-w-0 line-clamp-2 break-words"
-                  title={getDisplayTitle(item)}
-                  data-lang={$options.titleLanguage}
-                  >{item.customName || getDisplayTitle(item)}</span
-                >
-              {/key}
+              <span
+                class="text-sm flex-1 min-w-0 line-clamp-2 break-words"
+                title={displayTitle(item, $options.titleLanguage)}
+                data-lang={$options.titleLanguage}
+                >{displayTitle(item, $options.titleLanguage)}</span
+              >
 
               <!-- Eye toggle -->
               <button
@@ -2516,7 +2368,7 @@ $: {
                  and hiding the thing being matched made it guesswork. -->
             <img class="w-28 shrink-0 self-start rounded hidden sm:block"
               src={selected.coverImage?.large ?? selected.coverImage?.medium}
-              alt={getDisplayTitle(selected)} />
+              alt={displayTitle(selected, $options.titleLanguage)} />
             <div class="flex flex-col gap-2 flex-1 min-w-0">
             <p class="text-sm opacity-70">
               Which show in your library is this? Your pick is used for everyone,
@@ -2614,7 +2466,7 @@ $: {
                 <div class="absolute inset-0 bg-center bg-cover scale-125 blur-xl opacity-70"
                   style="background-image: url({selected.coverImage?.extraLarge ?? selected.coverImage?.large ?? selected.coverImage?.medium});"></div>
                 <!-- The poster IS the video's cover until Watch. -->
-                <img class="absolute inset-y-0 left-1/2 -translate-x-1/2 h-full w-auto shadow-2xl" alt={getDisplayTitle(selected)}
+                <img class="absolute inset-y-0 left-1/2 -translate-x-1/2 h-full w-auto shadow-2xl" alt={displayTitle(selected, $options.titleLanguage)}
                   src={selected.coverImage?.extraLarge ?? selected.coverImage?.large ?? selected.coverImage?.medium} />
                 <div class="absolute inset-0 flex flex-col items-center justify-end gap-2 text-white text-center p-4 {isPhone ? 'text-sm' : ''}">
                   <WatchControl variant={isPhone ? 'icon' : 'full'} {watchInfo} {openingPlayer} mediaConfigured={$mediaConfigured} on:watch={openPlayer} />
