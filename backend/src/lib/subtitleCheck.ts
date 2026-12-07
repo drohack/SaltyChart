@@ -10,7 +10,8 @@
  * `hasEnglish !== undefined`, and `null` passes that check. A failed check was
  * therefore written as `0` with a fresh `lastEnCheckAt`, trusted for seven
  * days - so one transient IP block sent a video with English captions down the
- * download path for a week. Every write site goes through here.
+ * download path for a week. Every write site in routes/translate.ts goes
+ * through here.
  */
 export function checkVerdict(result: unknown): 0 | 1 | null {
   const v = (result as { hasEnglish?: unknown } | null | undefined)?.hasEnglish;

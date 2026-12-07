@@ -181,7 +181,7 @@ test('a partial startDate is read as the earliest day it could mean', () => {
 test('the air window has no lower bound - a show already airing stays in', () => {
   // The season scoping is the past-side bound. Evicting a show N days into its
   // run would drop exactly the entries whose TVDB id only appears after they
-  // premiere, which is the whole reason this list is re-polled and not synced.
+  // premiere, which is the whole reason the candidate set is recomputed each run.
   const airingSince = entry({ id: 1, status: 'RELEASING', startDate: { year: 2026, month: 4, day: 2 } });
   assert.equal(
     isWithinAirWindow(airingSince, NOW),
@@ -281,8 +281,8 @@ test('the title falls back english -> romaji -> native, and an untitled entry is
 
 test('malformed cache rows are skipped rather than thrown on', () => {
   // `shows` is parsed SeasonCache.data - upstream JSON, so any field can be the
-  // wrong shape. A throw here would 500 a route Sonarr re-reads every few
-  // minutes.
+  // wrong shape. A throw here would fail the daily push and /admin/sonarr's
+  // report alike.
   const out = selectForSonarr(
     [null, 'nonsense', 42, {}, { id: 'not-a-number', format: 'TV' }, entry({ id: 7 })],
     mapResolver({ 7: '700' }),
@@ -419,7 +419,7 @@ test('seasonsForSonarr returns the calendar season and the next, rolling the yea
 });
 
 test('DEFAULT_WITHIN_DAYS is not coupled to the site look-ahead', () => {
-  // LOOKAHEAD_DAYS (frontend/src/stores/season.ts) is 50 and governs what the
+  // LOOKAHEAD_DAYS (frontend/src/lib/seasons.ts) is 50 and governs what the
   // site DISPLAYS. If these two ever become one constant, a display tweak
   // changes what gets downloaded.
   assert.equal(

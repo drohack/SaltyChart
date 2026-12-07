@@ -104,11 +104,9 @@ test('an extra recipient passes the same address check as an account email', () 
 // The opposite default to `perService`, deliberately. That rule exists so a
 // dependency added next year cannot break silently - a real cost. Missing a
 // recovery notice has no such cost: you find out it is fine the next time you
-// look. Eight of the nine registered services describe their own outage as
-// some version of "the cache keeps serving", so nothing is waiting on the news,
-// and mail that tells the reader what they already know is exactly what trains
-// them to ignore the sender - the failure this feature exists to avoid, one
-// step round.
+// look. Mail that tells the reader what they already know is exactly what
+// trains them to ignore the sender - the failure this feature exists to avoid,
+// one step round.
 // ---------------------------------------------------------------------------
 
 test('recovery alerts are off until someone asks for them', () => {

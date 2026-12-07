@@ -244,17 +244,16 @@ def main():
         watch_sessions(page)
 
         page.goto(frontend)
+        # Pin the page to the seeded season through its own `season-year`
+        # key. Within 50 days of the next season the page opens on THAT one,
+        # and clicking the season's button keeps the page's year, so from
+        # mid-November "Fall" opened an empty FALL of the next year.
         page.evaluate(
-            "([t, u]) => { localStorage.setItem('token', t); localStorage.setItem('username', u); }",
-            [token, USERNAME])
+            "([t, u, s, y]) => { localStorage.setItem('token', t); localStorage.setItem('username', u);"
+            " localStorage.setItem('season-year', JSON.stringify({season: s, year: y, saved: Date.now()})); }",
+            [token, USERNAME, season, year])
         page.goto(f"{frontend}/random")
         page.wait_for_timeout(1500)
-
-        # The wheel may default to a different season than the one we seeded.
-        btn = page.locator(f"button:text-is('{season.capitalize()}')")
-        if btn.count():
-            btn.first.click()
-            page.wait_for_timeout(2500)
 
         step(3, "open the show pane and confirm the Watch button")
         item = page.locator("li", has_text=target["title"][:24]).first

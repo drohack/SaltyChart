@@ -6,8 +6,8 @@ import prisma from '../db';
  * fetch, since AniList's budget is shared with every viewer. Freshness is not
  * checked - a stale row is still the best answer they can have.
  *
- * **Reads the `''` format key**, the unfiltered season: SQLite forbids NULL in a
- * composite primary key, so `routes/anime.ts` stores it under an empty string.
+ * **Reads the `''` format key**, the unfiltered season: SQLite treats NULLs in a
+ * primary key as distinct, so `routes/anime.ts` stores it under an empty string.
  * The `'TV'` row would silently drop every TV_SHORT.
  *
  * `cached: false` (no row) is distinct from a row holding `[]`: the second

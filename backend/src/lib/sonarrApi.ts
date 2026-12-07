@@ -457,7 +457,7 @@ export const SONARR_SNAPSHOT_KEY = 'sonarrSnapshotStatus';
  * report used to call it on every page load, which meant opening the admin page
  * pulled the entire Sonarr library and then lost a race against its own 15 s
  * client timeout. The page now reads what the hourly snapshot already fetched
- * and says how old it is, with *Run snapshot now* to refresh. Same instinct as
+ * and says how old it is, with *Re-read Sonarr* to refresh. Same instinct as
  * every other upstream answer in this app: cache it, show its age, never make
  * someone wait on it.
  */
@@ -538,7 +538,7 @@ export function snapshotSeries(status: SnapshotStatus | null): OurSeriesSnapshot
  * marker-tagged ones we added, plus held series the current seasons point at.
  *
  * Read from the cache rather than Sonarr because `/api/v3/series` is the whole
- * library (2,400 series) and the library check can be started by a page visit.
+ * library (2,400 series).
  * Null when no snapshot has recorded the list yet (one written before the field
  * existed, or none at all), which the check reports rather than treating as
  * "we added nothing".
@@ -601,7 +601,8 @@ export interface AddSeriesResult {
 /**
  * **The only write in this codebase's Sonarr integration.**
  *
- * Adds one series, monitoring season 1, and by default searching for nothing -
+ * Adds one series, monitoring its first season (`lastSeason` for a forced
+ * sequel - `SonarrPushItem.monitor`), and by default searching for nothing -
  * `searchForMissingEpisodes` is off, so episodes arrive via RSS as they air.
  * That suits upcoming seasons, where there is nothing to search for yet; an
  * already-finished series added this way sits there until someone hits Search,

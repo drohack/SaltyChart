@@ -377,7 +377,7 @@ router.post('/reset-password', async (req, res) => {
 
 router.get('/account', requireAuth, async (req: AuthRequest, res) => {
   const u = req.user!;
-  // One indexed count over a tiny table, and it is what tells the admin shell
+  // One count over a tiny table, and it is what tells the admin shell
   // whether to render the first-run claim form instead of the tabs. A non-admin
   // has to be able to see that state, which is why it rides here rather than on
   // an admin-gated route nobody in that situation could call.
@@ -438,10 +438,10 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
  * laptop can quietly redirect the recovery channel, which is worth more to them
  * than the session they already have.
  *
- * `emailVerifiedAt` is cleared here and only restored by `/email/verify`. An
- * unverified address must never count as protection: a typo would otherwise
- * make the account permanently unresettable, which is worse than the hole this
- * feature closes.
+ * `emailVerifiedAt` is set only by `/email/verify`; this route does not touch
+ * the account. An unverified address must never count as protection: a typo
+ * would otherwise make the account permanently unresettable, which is worse
+ * than the hole this feature closes.
  */
 router.post('/email', requireAuth, async (req: AuthRequest, res) => {
   const { email, currentPassword } = req.body as { email?: string; currentPassword?: string };

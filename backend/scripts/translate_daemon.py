@@ -76,11 +76,10 @@ IDLE_TIMEOUT = int(os.environ.get("WHISPER_LIVE_IDLE", str(2 * 60 * 60)))  # 2h 
 MAX_WORKERS = int(os.environ.get("WHISPER_LIVE_WORKERS", "2") or "2")  # safety net; Node also limits
 
 # Live-translation knobs, env-tunable so the model/thread choice from the bench
-# (tools/bench_live_cpu.py) can be applied without code changes. Defaults match
-# the historical behaviour (small model, CTranslate2's own thread default).
+# (tools/bench_live_cpu.py) can be applied without code changes.
 MODEL_NAME = os.environ.get("WHISPER_LIVE_MODEL", "small")
 # Default 2 threads: benchmarked sweet spot on the Plex-contended box - TTFS ~2.5s,
-# ~half the CPU-seconds of 4 threads, and transcription still runs many× faster than
+# ~half the CPU-seconds of 4 threads, and transcription still runs many times faster than
 # playback (xRT well under 1). The bench showed smaller models (tiny/base) are both
 # slower AND far worse quality, so `small` stays. 0 = let CTranslate2 decide.
 CPU_THREADS = int(os.environ.get("WHISPER_LIVE_THREADS", "2") or "2")

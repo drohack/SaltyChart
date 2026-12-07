@@ -2,17 +2,17 @@
  * Everything the Jellyfin player needs that can be fetched *before* the viewer
  * presses Watch.
  *
- * The show pop-up sits open for several seconds while someone reads the
+ * Randomize's show pane sits open for several seconds while someone reads the
  * synopsis, and by then the episode's ItemId is already known, so the
  * PlaybackInfo round trip happens there and is cached here; pressing Watch then
  * costs only the stream start. Subtitles are burned into the video server-side,
  * so there is nothing else to fetch - no wasm, no fonts, no subtitle body.
  *
  * Deliberately **client-side only**. Nothing here touches the HLS manifest:
- * Jellyfin's transcode throttling is deprecated and disabled by default, and
+ * Jellyfin's transcode throttling is off by default (EnableThrottling), and
  * its ffmpeg writes segments until the whole file is done regardless of where
  * the client is, so a pre-started stream would race an entire ~1 GB episode
- * onto the server's transcode disk for a pop-up that may never be played.
+ * onto the server's transcode disk for a pane that may never be played.
  */
 import { get } from 'svelte/store';
 import { authToken } from '../stores/auth';
@@ -161,9 +161,9 @@ const playbackCache = new Map<string, Promise<PlaybackInfo | null>>();
  *
  * Jellyfin mints a new item id when it rescans a file Sonarr replaced, so the
  * id an availability answer carried can die while the page is open. Recorded
- * here so the pop-up and the player can tell "this episode was replaced" from
+ * here so the show pane and the player can tell "this episode was replaced" from
  * "Jellyfin is down" - the two need opposite responses (look it up again vs
- * wait), and both used to render as the same black player.
+ * wait), and without this record both read as "Couldn't reach the media server".
  */
 const goneItems = new Set<string>();
 
@@ -230,7 +230,7 @@ export function playbackInfo(
     }
   });
   // A failure is not an answer worth keeping: cached, one blip during the
-  // pop-up's prewarm broke Watch for that episode for the rest of the session.
+  // pane's prewarm broke Watch for that episode for the rest of the session.
   // Only drop the entry if it is still this promise - a `fresh` call may have
   // replaced it meanwhile.
   void pending.then((info) => {
@@ -264,7 +264,7 @@ export async function openingStream(
 }
 
 /**
- * Warm everything the player will want, from the pop-up.
+ * Warm everything the player will want, from Randomize's show pane.
  *
  * All this buys is the PlaybackInfo round trip and Jellyfin's stream URL, so
  * pressing Watch is one less request. Fire-and-forget: a failure here must be

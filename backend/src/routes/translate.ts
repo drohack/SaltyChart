@@ -389,7 +389,7 @@ router.get('/check-batch', async (req: Request, res: Response) => {
   res.setHeader('X-Check-Queue', held ? 'held' : (daemon && daemonReady ? `queued:${uncachedIds.length}` : 'no-daemon'));
   res.json(result);
 
-  // Background: queue Python checks for IDs not in DB at all so the cache
+  // Background: queue Python checks for IDs with no verdict yet so the cache
   // self-populates while the user browses. Bounded concurrency - a burst of
   // ~80 parallel youtube_transcript_api hits from one IP trips YouTube's bot
   // wall and poisons results with false negatives.
@@ -599,7 +599,7 @@ router.get('/stream', async (req: Request, res: Response) => {
   }
   const mediaId = req.query.mediaId ? parseInt(req.query.mediaId as string, 10) : null;
   // Playhead offset: begin transcription near the viewer's current position so we
-  // don't burn CPU on already-watched audio. start>0 ⇒ partial run, not cached.
+  // don't burn CPU on already-watched audio. start>0 -> partial run, not cached.
   const startSec = req.query.start ? Math.max(0, parseFloat(req.query.start as string) || 0) : 0;
 
   // SSE headers
@@ -1196,7 +1196,7 @@ router.get('/report', requireAuth, requireAdmin, async (req: AuthRequest, res: R
     const now = new Date();
     const refs = override.refs ?? seasonsForSonarr(now);
 
-    // The whole cache is a few hundred rows (423 on this deployment), so it is
+    // The whole cache is a few hundred rows, so it is
     // loaded once and joined in memory. `segments` itself is never selected -
     // it is a JSON blob per video and only its length matters here.
     const cacheRows = (await prisma.$queryRawUnsafe(

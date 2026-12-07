@@ -35,9 +35,8 @@ test('an unverified admin address never receives an alert', () => {
     { id: 3, email: null, emailVerifiedAt: new Date(NOW - DAY) },
     { id: 4, email: 'ok@example.test', emailVerifiedAt: new Date(NOW - DAY) },
   ];
-  // `verifiedAdminEmails` is gone - it had no production caller, and the rule
-  // it stated is enforced (and tested) on `ownerEmail` below, which is what
-  // `defaultRecipients` actually calls.
+  // The verified-address rule lives in `ownerEmail`, which `defaultRecipients`
+  // reaches through `ownerAddress`.
   assert.equal(ownerEmail(rows), 'ok@example.test');
 });
 

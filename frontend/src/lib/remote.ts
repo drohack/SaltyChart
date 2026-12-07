@@ -53,7 +53,7 @@ export interface ApiFetchOpts {
 
 /** Sensible for anything talking to our own backend about local data. */
 export const QUICK = 15_000;
-/** `/api/anime` only: a cold season is 6-12 upstream pages behind a 30/min limit. */
+/** `/api/anime` only: a cold season is several AniList pages, and 429 backoff can stretch it to minutes. */
 export const SEASON = 200_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

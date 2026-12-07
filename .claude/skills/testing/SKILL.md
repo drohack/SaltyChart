@@ -197,12 +197,12 @@ phase plus 353 s of sequential checks) and `test_player`
 starts real transcodes on the box that also serves Plex and Jellyfin - an
 agent ran it three times in one evening during which nothing was deployed,
 which is exactly the load this schedule exists to avoid. The audit is **not** a gate - it edits tracked source, restarts the
-backend twice per row (277 rows as of 2026-10-21) and starts real transcodes, which is not
+backend twice per row (335 rows as of 2026-12-07) and starts real transcodes, which is not
 something to do casually on a box that also serves Plex and Jellyfin. **It
 times itself**: a full run ends with `N rows, M min, measured <date>`, and that
-line is the only figure worth quoting. Last measured: **253 rows in 53 min**
-(2026-10-13). Earlier points on the same curve: 252 rows in 54 min the same
-day, 86 rows in 21 min
+line is the only figure worth quoting. Last measured: **335 rows in 84 min**
+(2026-12-07). Earlier points on the same curve: 253 rows in 53 min
+(2026-10-13), 252 rows in 54 min the same day, 86 rows in 21 min
 (2026-08-06), 74 rows in 19 min (2026-08-05), down from 47 min at 73 rows the same
 night.
 

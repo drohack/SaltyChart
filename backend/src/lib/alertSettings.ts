@@ -5,7 +5,7 @@
  * (see `lib/mailer.ts`): a mail password in `AppConfig` is a mail password in
  * every database backup, and the backups are the one artefact that gets copied
  * around. This file owns only the *policy* - is alerting on, is this service's
- * alerting on, and who else besides the admins should hear about it.
+ * alerting on, and who else besides the owner should hear about it.
  *
  * Everything that decides is a pure function, so the rules are unit-testable
  * without a mailer and a mutation row can watch each one fail.
@@ -36,14 +36,12 @@ export interface AlertSettings {
    * year breaking silently. Missing a recovery notice costs nothing - you find
    * out it is fine the next time you look.
    *
-   * Eight of the nine registered services describe their own outage as some
-   * version of "the cache keeps serving", so nothing is waiting on the news.
    * Mail that tells the reader what they already know is precisely what trains
    * them to ignore the sender, which is the failure this feature exists to
    * avoid, one step round.
    */
   perServiceRecovery: Record<string, boolean>;
-  /** Addresses beyond the verified admins. */
+  /** Addresses beyond the owner (`ownerEmail` in `lib/subtitleAlerts.ts`). */
   extraRecipients: string[];
   /** When our own boxes are stopped on purpose - see `MaintenanceWindow`. */
   maintenance: MaintenanceWindow;

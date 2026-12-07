@@ -14,9 +14,9 @@
 // `config/importlist.listSyncLevel` exists precisely because a list is a desired
 // state: when enabled it unmonitors or tags library series that have fallen off
 // every import list. It is **global**, shared with whatever other lists the
-// server has, and there is an open bug where dropping one series unmonitors all
-// of them (Sonarr#7555). Correctness would have depended on a switch that is not
-// ours to hold still.
+// server has, and it has shipped a bug where dropping one series unmonitored
+// all of them (Sonarr#7555, since fixed). Correctness would have depended on a
+// switch that is not ours to hold still.
 //
 // `POST /api/v3/series` has none of that. There is no standing list, so nothing
 // to re-propose, nothing to retire, and `listSyncLevel` cannot touch us.
@@ -62,7 +62,7 @@ export interface PushRow {
 /**
  * The `attempts` to store for a try at a show: one more than its stored row,
  * so a failure retried every day reads as how long it has been failing.
- * Recording an `alreadyHeld` row is not a try and stores 0.
+ * Recording a series the snapshot already shows held is not a try and stores 0.
  */
 export function nextAttempts(prior: PushRow | undefined): number {
   return (prior?.attempts ?? 0) + 1;

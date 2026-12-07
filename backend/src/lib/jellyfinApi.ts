@@ -147,8 +147,7 @@ export async function jellyfinApi(cfg: JellyfinConfig): Promise<Api> {
  * so the picture the viewer gets is what libass would have drawn in the browser,
  * minus every way the browser can fail to draw it. Which encoder does that is
  * Jellyfin's setting, not ours: on this deployment hardware acceleration is
- * `none`, and every session log reads `libx264` (checked 2026-10-12; this
- * comment used to claim `h264_qsv`).
+ * `none`, and every session log reads `libx264` (checked 2026-10-12).
  *
  * Every value below is an SDK enum member carrying the exact string we used to
  * write by hand, so this is byte-identical on the wire (asserted in the tests)

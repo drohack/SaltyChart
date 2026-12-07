@@ -124,7 +124,8 @@ import {
  * **Why `pending` identities are excluded.** Everywhere else in this app an
  * unverified resolver id is treated as positive-only, because a bad guess costs a
  * Watch button that doesn't work. Here a bad guess downloads a whole season of
- * the wrong series, so the filter is `tvdbId && !pending && !rejected`. It is
+ * the wrong series, so the filter is `tvdbId && !pending && !rejected &&
+ * confident` (`SonarrIdentity.confident`). It is
  * deliberately NOT `confirmed`: a community-map row is unconfirmed by
  * construction, and requiring confirmation would discard the ~94% of TV the map
  * answers.
@@ -381,9 +382,9 @@ function toOurs(s: SonarrSeries): OurSeriesSnapshot {
 /**
  * Read Sonarr once and cache what it holds.
  *
- * Exported because two callers need it: the hourly timer in `index.ts` and the
- * admin's *Run snapshot now* button - the same shape as the identity sweep's
- * `triggerSweep`.
+ * Exported for the hourly timer in `index.ts`; the admin's *Re-read Sonarr*
+ * button (`POST /snapshot`) and `POST /library/check` call it too - the same
+ * shape as the identity sweep's `triggerSweep`.
  *
  * **This no longer decides anything.** Under the Custom List it drove the
  * suppression that was supposed to stop deleted series being re-added; that
@@ -431,7 +432,7 @@ export async function runSonarrSnapshot(): Promise<SnapshotStatus> {
   // Every applied tag, counted separately. It is not used to decide ownership -
   // that is the marker's job - but having both numbers is what makes "the
   // marker is a strict subset of our tags" checkable instead of assumed, and it
-  // is the difference the page shows: 692 carry `anime`, 4 carry `saltychart`.
+  // is the difference the page shows.
   const allTagIds = resolveTagIds(cfg.tags, tags).ids;
 
   const heldIds = new Set(snapshot.series.map((s) => s.tvdbId));
@@ -507,7 +508,7 @@ function describe(e: CacheEntry) {
   const tvdb = identity ? Number(identity.tvdbId) : NaN;
   return {
     anilistId: e.id ?? null,
-    // How well we know this is the right series. Same ladder the Watch pop-up's
+    // How well we know this is the right series. Same ladder Randomize's
     // correction picker uses - one definition, in lib/seriesIdentity.ts.
     grade: identity ? matchGrade(identity) : 'none',
     // Same rule as the selection: anything not confident needs an
@@ -1227,7 +1228,7 @@ router.get('/report', async (req, res) => {
       },
       // Everything we tried, newest attempt first. `lookupFailed` and `failed`
       // are the actionable ones - both mean nothing was added and both will be
-      // retried, so a row that persists here is a matching problem to fix.
+      // retried; a persisting `lookupFailed` row is a matching problem to fix.
       pushes: a.pushes
         .slice()
         .sort((x, y) => (y.lastAttemptAt?.getTime() ?? 0) - (x.lastAttemptAt?.getTime() ?? 0))
@@ -1246,7 +1247,7 @@ router.get('/report', async (req, res) => {
       orphans,
       counts: { proposed: a.items.length, rejected: counts },
       // The last library check (English subtitles + Jellyfin sync), read from
-      // its cache - this route still makes no Sonarr or Jellyfin calls.
+      // its cache, so it costs no Sonarr or Jellyfin call.
       // `last: null` means never checked, which the page must not render as 0.
       library: { ...library, running: libraryCheckRunning() },
     });
@@ -1307,7 +1308,7 @@ router.post('/snapshot', async (_req, res) => {
 });
 
 /**
- * Force-include an entry the filter dropped, or undo a suppression.
+ * Force-include an entry the filter dropped.
  *
  * `tvdbId` may be omitted when identity already knows one - the common case is
  * an entry dropped on *format* (a full-length ONA), which resolves perfectly

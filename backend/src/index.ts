@@ -681,10 +681,8 @@ ensureDatabaseSchema().then(() => {
     // request: it's a 7.5MB download and availability lookups must not wait
     // on it. Failure is fine - matching falls back to titles alone.
     //
-    // This was already the intent, but `resolveAvailability` awaited the same
-    // function, so a viewer's request joined this download whenever the stored
-    // copy had gone stale. It doesn't any more; the refresh lives entirely
-    // here.
+    // `resolveAvailability` also calls it but never awaits it, so a viewer's
+    // request reads whatever map is loaded.
     void ensureAnilistTvdbMap();
     // ...and on a timer, so a long-running process doesn't rely on a restart to
     // pick up new entries. The check is conditional (If-None-Match), so an
@@ -872,9 +870,9 @@ ensureDatabaseSchema().then(() => {
     if (now.getDay() !== BATCH_DAY_OF_WEEK) return;
     if (hour < BATCH_SCHEDULER_HOUR_START || hour >= BATCH_SCHEDULER_HOUR_END) return;
 
-    // Batch already running (from the Options modal or a previous scheduler
+    // Batch already running (from /admin/subtitles or a previous scheduler
     // spawn)? startBatch() flips batchStatus.running for BOTH paths, so this
-    // now also catches the scheduler's own in-flight run.
+    // also catches the scheduler's own in-flight run.
     if (batchStatus.running) {
       console.log('[batch-scheduler] Batch already running, skipping');
       return;

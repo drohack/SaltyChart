@@ -63,8 +63,8 @@
   const PUSH_BADGE: Record<string, { label: string; cls: string }> = {
     pushed: { label: 'added by us', cls: 'badge-success' },
     alreadyHeld: { label: 'already had', cls: 'badge-ghost' },
-    // Both mean nothing was added and both retry, so they are warnings rather
-    // than errors - but `lookupFailed` is actionable on /admin/matching, and
+    // Both mean nothing was added and both retry - but `lookupFailed` is
+    // actionable on /admin/matching, and
     // saying so is the difference between a fixable row and a mystery.
     lookupFailed: { label: 'bad TVDB id', cls: 'badge-error badge-outline' },
     failed: { label: 'add failed', cls: 'badge-error badge-outline' },
@@ -74,7 +74,7 @@
    * How well we know each match, named in the Include-anyway confirm.
    *
    * Computed by `matchGrade` in lib/seriesIdentity.ts - one definition, shared
-   * with the Watch pop-up's correction picker, so the two pages cannot drift on
+   * with Randomize's correction picker, so the two pages cannot drift on
    * what "certain" means. A `weak` id was accepted on title text or a
    * coincidental year, which is the class that once offered Echo a namesake
    * 1,012 days from its premiere.
@@ -708,10 +708,8 @@
       </select>
     </div>
 
-    <!-- A responsive GRID, not `flex flex-wrap`. The counts table is 575px even
-         with wrapped headers, and the page caps at 3/4 viewport - so below
-         ~1280px the two blocks cannot share a row no matter how short the text
-         beside them is. Flex-wrap made that look accidental: the right-hand
+    <!-- A responsive GRID, not `flex flex-wrap`. Below `xl` the two blocks
+         stack. Flex-wrap made that look accidental: the right-hand
          block dropped underneath still right-aligned, reading as an orphaned
          paragraph. Stacked deliberately and left-aligned, it reads as its own
          row; side by side above xl, it reads as a pair. -->
@@ -766,12 +764,10 @@
            attached to it - while making this block 141px against the 71px one
            beside it, which is where the dead space came from. -->
       <div class="text-sm opacity-70 xl:text-right xl:ml-auto">
-        <!-- Kept SHORT on purpose. This block and the counts table share one
-             flex row, so a long sentence here stops both fitting and drops this
-             onto its own line below the numbers - which reads as an unrelated
-             paragraph. The old wording ("Your whole Sonarr library (not this
-             page): ... N tagged anime + saltychart") did exactly that. The
-             label that made it long is now the tooltip. -->
+        <!-- Kept SHORT on purpose: from `xl` up this block and the counts
+             table share one grid row, and a long sentence here no longer fits
+             beside the numbers. The label that made it long is now the
+             tooltip. -->
         <div title="Your whole Sonarr library, not just what this page proposes">
           {#if !report.config.configured}
             Sonarr is not configured -

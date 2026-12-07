@@ -146,9 +146,8 @@ router.patch('/watched', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    // If no existing row was updated we interpret the request as "add a new
-    // entry that is already watched" so users can mark shows directly from
-    // the main grid without first adding them to their unwatched list.
+    // No existing row: add one with the given `watched` flag. Both of the main
+    // grid's card buttons (add to list, mark watched) land here.
 
     if (updated.count === 0 && (watched === true || watched === false)) {
       // Determine next order & watchedRank positions so the new entry lands

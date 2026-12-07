@@ -92,7 +92,7 @@ of every file.
 Jellyfin's ffmpeg **writes segments until the whole file is done regardless of
 the playhead**, and its cleanup timers don't keep up for remux jobs
 (jellyfin#16608), so an abandoned session leaves most of a ~1.4 GB episode on
-disk. That is why the pop-up pre-warm never touches the HLS manifest and why
+disk. That is why the show pane's pre-warm never touches the HLS manifest and why
 `tools/bench_player.py` must not be run casually (`.claude/rules/tools.md`).
 Keeping subtitles out of the video avoids the third row, not the second.
 
@@ -154,7 +154,7 @@ Routes (contracts here; each guard's story is commented at its code):
     a map id, a human decision, an admin override, or a resolver id a DATE
     vouched for (`isDateVerified` - deliberately NOT `exact title` or `release
     year`). It gates the viewer's correction picker, and `unverified` follows
-    the same rule so the pop-up's badge can't fire on a row /admin/matching
+    the same rule so the show pane's warning can't fire on a row /admin/matching
     renders green. **A viewer pick is NOT confident** - treating it as settled
     hid the picker, and the undo inside it, the instant someone used it.
 - `GET  /playback/:itemId` - one call: `playSessionId`, `mediaSourceId`,
@@ -165,8 +165,8 @@ Routes (contracts here; each guard's story is commented at its code):
   **A Jellyfin 404 answers 404 `ITEM_GONE`** and drops every cached
   availability verdict carrying that itemId: Jellyfin derives item ids from the
   file path, so a Sonarr replace + rescan brings the episode back under a NEW
-  id (the measured case is at the route in `routes/jellyfin.ts`). The pop-up
-  notices `ITEM_GONE` on its prewarm, re-asks with `fresh: true`, and points
+  id (the measured case is at `forgetAvailabilityWhere` in `routes/jellyfin.ts`).
+  Randomize's show pane notices `ITEM_GONE` on its prewarm, re-asks with `fresh: true`, and points
   Watch at the new episode before anyone presses it.
 - `GET  /stream/*` - GET-only streaming proxy (JWT header or `?token=`).
   **Forwards only `/videos/<itemId>/...`** (`STREAM_PATH`, checked on the
@@ -225,7 +225,7 @@ Routes (contracts here; each guard's story is commented at its code):
   `IDENTITY_NOT_READY` when it can't start.
 - `GET /library/search?term=` - **viewer-gated** (JWT only, no admin), the one
   exception among the identity endpoints. Ranks the cached library + film index
-  for the Watch pop-up's picker (`lib/libraryPick.ts`); in-memory, no Jellyfin
+  for the picker in Randomize's show pane (`lib/libraryPick.ts`); in-memory, no Jellyfin
   calls. Items carrying neither a TVDB nor a TMDB id are never offered - a pick
   is stored as an id override, so an id-less item cannot be pinned. It DOES use
   a contains tier, unlike `matchSeries`: a human is choosing, so hiding the
@@ -246,13 +246,15 @@ Routes (contracts here; each guard's story is commented at its code):
   `seriesIdentity.ts`; the last case was missing until 2026-10-13) - nothing
   else guards those (`setIdentityOverride` upserts unconditionally). Stored as
   `source: 'manual'`, `confirmed: false`, `note: 'viewer: picked by <user>...'`;
-  a new `source` value was rejected as it would need edits in seven places and
-  still render as a community-map id. Invalidation is inherited from
-  `onIdentityChanged`.
+  no new `source` value is needed, because `toIdentity` loads any source but
+  `remote` as `manual` and `matchGrade` grades the `viewer:` note `viewerPick`.
+  Invalidation is inherited from `onIdentityChanged`.
 - `PUT /identity` - admin only; write an override. `rejected: true` means
   "not in the library" and suppresses title matching too. **Merged onto the
-  stored row** (`mergeIdentityPatch`): an unsent field keeps its stored value
-  (Confirm preserves resolver provenance), an explicit null still clears.
+  stored row** (`mergeIdentityPatch`): unsent provenance (`source`, `note`,
+  `matchedTitle`, `candidates`, `year`) keeps its stored value, so Confirm
+  preserves the resolver's; ids and the confirmed/rejected/pending flags always
+  come from the request, so an unsent one is written as null or false.
   Every identity write **invalidates that mediaId's cached availability, in
   memory AND in the persisted blob** (`onIdentityChanged`) - without the
   persist half, a restart inside the debounce window restored the
@@ -413,7 +415,7 @@ automatic list graded 30 `map` + 9 `dateVerified`, **zero weak**.
 `lib/seriesIdentity.ts` owns the ladder, and it is the **only** definition:
 `matchGrade()` returns `confirmed` / `adminOverride` / `map` / `dateVerified` /
 `viewerPick` / `weak` / `none`, and `isIdConfident()` derives the boolean the
-Watch pop-up's correction picker uses. A correctness rule with two copies is one
+Randomize show pane's correction picker uses. A correctness rule with two copies is one
 that can disagree with itself. What each grade means and the mistake behind each
 distinction is the JSDoc of `matchGrade`; in short, `weak` is title text or a
 +/-1 year (the Echo class), an **admin** override is settled and a **viewer
@@ -554,8 +556,9 @@ Sonarr, the 215 files it grabbed in its first four days (53 series) were median
 0.69 GB, p90 1.43, mostly Bluray/WEBDL-1080p (median of per-series medians
 0.48). Too young and clustered (one backfill was 56 of them) to replace the
 constant, so the page says the estimate is likely low. Re-measure once a season
-of new shows has been grabbed under it, and update `GB_MEDIAN`/`GB_P90` in
-`AdminSonarr.svelte` and `tools/sonarr_dryrun.py` together.
+of new shows has been grabbed under it, and update the median/p90 constants in
+`AdminSonarr.svelte` (and its estimate text) and `tools/sonarr_dryrun.py`
+together.
 
 **The profile must allow upgrades, and even then it is not the whole fix.** Until
 2026-10-09 the auto-add sent "Prefer Smaller (At least 720p)"
@@ -584,8 +587,9 @@ rules). One pass over every series in scope (below), from the snapshot's cached
    and `IsForced`). **The forced flag is not decisive** - a release group that
    flags full dialogue forced is the measured case at `libraryAudit.ts` - so
    forced counts as signs-only only in a file with English audio, where it
-   carries the signs for a dub. Sonarr's codes are the fallback for a series
-   Jellyfin cannot be matched to, labelled so on screen. `unknown` is never
+   carries the signs for a dub. Sonarr's codes are the fallback where Jellyfin
+   has no current record of the file (an unmatched series or a stale episode).
+   `unknown` is never
    counted as subbed.
 4. **Stale** = Sonarr's current file name is not among Jellyfin's paths for that
    series. A file-NAME rule, never episode numbers: a multi-episode file is one
@@ -713,8 +717,8 @@ kind and its remedy (a 403 run says "stale yt-dlp, upgrade it").
   `Done: skipped - ...` (exit 0) rather than leaving the server's card reading
   "did not run". A bot-wall abort accumulates the season's counts before it
   breaks. The report is posted whenever the run authenticated and is not
-  `--dry-run` / `--no-upload`. **No offline test** covers these paths (the
-  script imports torch); the decline is verified live with `--within-days 0`.
+  `--dry-run` / `--no-upload`. **No offline test** covers these paths; the
+  decline is verified live with `--within-days 0`.
 
 `ensure_ytdlp_current()` runs before the first download unless
 `--dry-run`/`--no-update` (its docstring has the out-of-process version read
@@ -804,7 +808,8 @@ Findings that drive production settings (raw tables in
   floor - every player_client override failed or was slower, and aria2c -x16
   was ~20-28x SLOWER. The cost is YouTube's extraction handshake, not bandwidth.
 - **Player startup** (`bench_player.py`): everything except Jellyfin's first
-  HLS segment is under 0.25 s (segment: median 19.9 s cold, range 1.3-30); our
+  HLS segment is under 0.25 s (first segment: 1.3 to 50.5 s, the range the
+  stream proxy's idle timeout is sized for); our
   proxy adds ~0.02 s and the first stream request leaves the browser ~65 ms
   after the click, so pre-loading more cannot help. It found and fixed a 30 s
   proxy idle-timeout that killed slow-but-working streams and an `await` on the
@@ -969,8 +974,8 @@ checked before `forbidden` because a challenge can arrive with a 403 status.
 Guarded by `downloadHealth.test.ts`, `test_download_hold.py` and four mutation
 rows (the stream, check-batch and check gates, and a 403 never holding).
 
-**A JS runtime must be present.** yt-dlp enables **only deno** by default, which
-this image lacks, so `download_audio` passes `js_runtimes: {"deno": {}, "node": {}}`
+**A JS runtime is named, as future-proofing.** yt-dlp enables **only deno** by
+default, which this image lacks, so `download_audio` passes `js_runtimes: {"deno": {}, "node": {}}`
 (reasoning at the option; re-check `JS runtimes:` in a production log if in
 doubt).
 
@@ -1037,7 +1042,8 @@ window) - the same discipline as `MODEL_RANK`.
 - `PUT  /alerts` - admin; save the alert settings. The body is *coerced*, not
   rejected: these are preferences, and the response echoes what was actually
   stored so the page cannot believe it saved an address the server dropped.
-- `POST /probe` - admin; run every due check now. Due probes run together
+- `POST /probe` - admin; run every probeable check now, due or not
+  (`runDueProbes(true)`; passive-only services stay unprobed). They run together
   (`runDueProbes`), so it waits for the slowest, not the sum; the records
   still land one at a time.
 
@@ -1074,8 +1080,8 @@ an unconfigured Sonarr is never painted green *or* red.
 hourly probes of someone else's free service buy nothing. Each spec declares
 `minProbeIntervalMs` (a **day** for skyhook, TMDB, SMTP and the id map; **15
 min** for Jellyfin and Sonarr, our own boxes); a just-failed service is
-re-checked after `CONFIRM_RETRY_MS`, so a real API change is confirmed within
-the hour while a transient 500 clears itself.
+re-checked after `CONFIRM_RETRY_MS`, so a dead service keeps recording failures
+until it crosses its outage window while a transient 500 clears itself.
 
 **The sweep logs when it ACTED, not every time it fires**, with a six-hour
 heartbeat so silence stays unambiguous - "silent unless it acts" is right for
@@ -1084,7 +1090,8 @@ in `index.ts`). The identity re-grade beside it **reports its own progress**,
 and every line carries its position (`re-grade 150/725`), because a progress
 line that cannot say where it is in the run is not a progress line.
 
-**YouTube alone is `passiveOnly`, and a mutation row stops that being undone.**
+**YouTube is `passiveOnly` (so is PyPI, recorded by the yt-dlp updater), and a
+mutation row stops that being undone.**
 Its failure mode *is* request volume, so a synthetic probe risks deepening the
 bot wall it exists to detect. Its record comes from real traffic.
 
@@ -1213,8 +1220,8 @@ of sending. Password-reset and verification codes do not go through
 **`NODE_ENV === 'production'` and nothing else counts** - the opposite question
 the rate limiters ask, because the safe side differs ("protect" for a limiter,
 "don't" for a job that writes to Sonarr and sends mail). A mutation row guards
-each direction. **No escape hatch**: every gated job has a manual trigger. Boot
-logs which mode it is in either way.
+each direction. **No escape hatch**: every gated job but the yt-dlp updater and
+the Sunday-silence check has a manual trigger. Boot logs which mode it is in either way.
 
 ### The `MaxListenersExceededWarning` is benign - the measurement
 
@@ -1404,8 +1411,8 @@ premiere dates alike. Rules encoded in the ladder (each case named at its rung):
   seasons inside one series). Don't reintroduce a title or relation heuristic
   without re-measuring.
 
-**A viewer can correct a match from the Watch pop-up**, remembered for
-everyone, because the pop-up is where a wrong match is noticed. The picker
+**A viewer can correct a match from Randomize's show pane**, remembered for
+everyone, because the pane is where a wrong match is noticed. The picker
 offers held library items only; the pick writes a `manual` row whose `viewer:`
 note puts it in the admin review queue as *Viewer pick* (contract and guards:
 `POST /identity/pick`).
@@ -1420,14 +1427,17 @@ candidates share one title and are three different films - and the guard is a
 mutation row. A duplicate *within* one provider is NOT merged: nothing proves
 the two are the same show, so it stays in review.
 
-**The top five candidates are kept** (commented at the `slice` in `searchOne`)
-on `SeriesIdentity.candidates`; `/admin/matching` renders a picker defaulting to
-the resolver's choice, and every resolver row shows provenance (an `our lookup`
-badge plus the accepting rung). Accepts on title text or release year alone read
+**Every candidate the lookup gathered is kept** on `SeriesIdentity.candidates`
+(each TMDB search contributes its first five, the `slice` in `searchOne`;
+skyhook up to four title-related shows, `searchSkyhookCandidates`); `/admin/matching` renders a picker defaulting to
+the resolver's choice, and each row's status is the `/api/sonarr/report` one
+(`combine` in `lib/entryStatus.ts`: identity plus Sonarr findings) when the
+report has the entry, else `identityStatus` alone. Accepts on title text or release year alone read
 yellow (`unconfirmedAuto` - their being *invisible* was the audited bug), so they
-are in Needs attention whenever something wants the show. Rows stored before
-candidates carried premiere dates are re-graded by `regradeStoredRows`, capped
-and self-terminating, never touching confirmed/rejected/manual rows.
+are in Needs attention whenever something wants the show. Machine-decided rows
+written by an older resolver (`needsRegrade`: `resolverVersion` below
+`RESOLVER_VERSION`) are re-graded by `regradeStoredRows`, capped and
+self-terminating, never touching confirmed/rejected/manual rows.
 
 ### Films are resolved against films - `jellyfinFilmIndex`
 
@@ -1514,9 +1524,9 @@ Auth routes:
 - `GET /account` - drives the Options Account section, the admin nag banner, and
   the first-run claim form (`setupNeeded`). A non-admin must be able to read it,
   which is why `setupNeeded` rides here and not on an admin-gated route.
-- `POST /change-password`, `POST /email`, `POST /email/verify`,
-  `DELETE /email` - all require the current password. Without it a borrowed
-  unlocked laptop silently redirects the recovery channel, which is worth more
+- `POST /change-password`, `POST /email`, `DELETE /email` - all require the
+  current password (`POST /email/verify` takes only the code `POST /email`
+  sent). Without it a borrowed unlocked laptop silently redirects the recovery channel, which is worth more
   than the session. `DELETE /email` refuses for admins
   (`EMAIL_REQUIRED_FOR_ADMIN`) - it would be one-click self-lockout.
 - `POST /claim-admin` - first run only; see below.
@@ -1594,8 +1604,8 @@ Tables / columns:
   `ADMIN_USER_ID` **only when no admin exists**, so demoting that account is
   not silently undone on the next restart), and `tokenVersion` (default 0,
   bumped on every password change; `requireAuth` rejects a mismatch, and a
-  **missing `v` claim reads as 0** so the hand-minted tokens in `tools/` keep
-  working).
+  token with **no `v` claim skips the check** (not read as 0) so the
+  hand-minted tokens in `tools/` keep working).
 - `AuthCode` - `userId` (indexed with `purpose`), `purpose`
   (`reset`|`verifyEmail`), `codeHash` (bcrypt), `expiresAt`, `attempts`,
   `consumedAt`, `createdAt`. **Deliberately carries no foreign key**: SQLite
@@ -1682,14 +1692,15 @@ Tables / columns:
     the two scopes reconcile. Costs no provider calls.
   - The Sonarr keys (`sonarrUrl`, `sonarrApiKey`, `sonarrTags`,
     `sonarrMarkerTag`, `sonarrRootFolder`, `sonarrQualityProfileId`,
-    `sonarrSeriesType`, `sonarrSeasonFolder`, `sonarrPushEnabled`) are listed in
-    the root guide.
+    `sonarrSeriesType`, `sonarrSeasonFolder`, `sonarrPushEnabled`): the connection
+    keys are `SONARR_CONFIG_KEYS` in `lib/sonarrApi.ts`, the switch is
+    `PUSH_KEY` in `routes/sonarr.ts`.
 - `SeriesIdentity` - our AniList->TVDB/TMDB **overrides**: `anilistId` INTEGER PK,
   `tvdbId`, `tmdbId`, `tmdbKind` (`tv`|`movie`), `source`, `confirmed`,
   `rejected`, `pending`, `resolverVersion` (which resolver decided the row -
   `RESOLVER_VERSION` in `seriesIdentity.ts`; rows below it are re-resolved by
   the sweep's re-grade pass, and stamping on write is what makes that
-  self-terminating), `candidates` (JSON, the top five), `matchedTitle`, `note`,
+  self-terminating), `candidates` (JSON, every candidate the lookup gathered), `matchedTitle`, `note`,
   `year` (release year from whatever source named the identity - display only,
   never matched on; stored at accept time, legacy rows dated by a capped remote
   pass, carried through the admin lookup/Confirm), `updatedAt`.

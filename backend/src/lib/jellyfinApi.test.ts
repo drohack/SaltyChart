@@ -138,7 +138,7 @@ test('a logged Jellyfin error never carries the API key', () => {
   // Jellyfin key into the backend log - observed for real when a library refresh
   // timed out. The proxy already refuses to hand a credential to a browser;
   // this is the same secret leaving by a different door.
-  const key = '36e12d0c65894b03afcee74d7e4e67c6';
+  const key = '0123456789abcdef0123456789abcdef';
   const axiosish: any = {
     code: 'ECONNABORTED',
     message: 'timeout of 30000ms exceeded',

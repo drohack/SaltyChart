@@ -39,9 +39,9 @@ before(async () => {
       "value" TEXT NOT NULL
     );
   `);
-  // Alerts off, so a crossing stops at the settings check instead of looking
-  // up an owner in a User table this file never creates. The crossing is
-  // still decided, and still logged - which is what the tests count.
+  // The unit runner is not production, so `alertAdmins` sends nothing; alerts
+  // are off too, so even with that gate lifted a crossing never looks up an
+  // owner in a User table this file never creates. Still decided and logged.
   await prisma.appConfig.create({
     data: { key: 'alertSettings', value: JSON.stringify({ masterEnabled: false }) },
   });

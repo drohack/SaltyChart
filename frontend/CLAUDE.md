@@ -54,14 +54,12 @@ fixed `calc(100vw - 40rem)` reserve left a 32-56px gap beside the list, since
 the list's width follows the window. Logged out there is no list, and the
 fixed cap stays. Flow 57 step 2.
 
-**Season toolbar** (`SeasonSelect.svelte`): search box (client-side fuzzy),
+**Season toolbar** (`SeasonSelect.svelte`): search box (client-side substring match on titles and custom names),
 Hide 18+, Hide sequels, Hide in "My List".
 
-**Main Anime grid refinements**: the marker runs the *other* way from what this
-line claimed for months - an entry **not** yet in My List carries an
+**Main Anime grid refinements**: an entry **not** yet in My List carries a
 `bg-accent/10` tint overlay plus `cursor-grab` and `draggable`, and an entry
-already in the list is the plain one (measured: 104 tinted of 109). So the tint
-means "addable", not "added". 18+ badge, **progressive loading** on Home (each section gates only
+already in the list is the plain one, so the tint means "addable", not "added". 18+ badge, **progressive loading** on Home (each section gates only
 its own fetch - skeleton shimmer per section, per-section error + Retry, one
 failure never blanks the rest), covers blur-up (`coverImage.medium` blurred
 under `large`, `fadeInWhenLoaded` in `AnimeGridTranslate.svelte`).
@@ -72,7 +70,7 @@ entries against the grid AND Leftovers (a show added from Leftovers is stored
 in this season's list), keeps any entry it could not draw (`mergeSidebarUpdate`
 - a grid still loading or a fetch that failed), and refuses to save until this
 season's list has loaded (`listLanded`). Before 2026-10-13 one rename deleted a
-Leftovers show from the server. Flow 44 pins all three. **A list that fails to
+Leftovers show from the server. Flow 44 pins the first two. **A list that fails to
 load or save says so** (`data-list-load-error` + Retry, `data-list-save-error`):
 an unloaded list looks empty and every edit to it is skipped, which used to
 happen with only a console line. Flow 45.
@@ -310,7 +308,7 @@ next one is already at the top.
   round play button in the middle of the poster**, not the full "Watch S1E1"
   one, which hid most of it (the owner's call). A row of its own under the
   video was tried first and rejected: it vanished when the episode started and
-  everything below it jumped up. `WatchControl.svelte` picks the variant from
+  everything below it jumped up. Randomize picks `WatchControl.svelte`'s variant from
   `isPhone` - the same 640px query as the sheet's CSS. Flow 40 pins the phone
   sheet, the round button and the 1366x768 laptop fit.
 - **Rank it marks the show watched WITHOUT closing the pane** - the episode
@@ -454,8 +452,8 @@ options: `skipButtons` +/-10s, `enableSmoothSeeking`, `experimentalSvgIcons`,
 - **Seeking is the browser's job.** Jellyfin's `main.m3u8` is a complete VOD
   playlist and the server repositions its own transcoder on an out-of-range
   request - there is no client-side reposition machinery. What remains is
-  **recovery**: scrubbing races Jellyfin's segment cleanup (jellyfin#16608)
-  and can wedge a session permanently, so the player rebuilds around a fresh
+  **recovery**: a burst of scrubbing can wedge a session permanently
+  (reported from the field), so the player rebuilds around a fresh
   `playSessionId` at most twice. Two distinct failures need two detectors -
   a stopped clock (10 s without `currentTime` movement) and a stopped *picture*
   with the clock running (`totalVideoFrames` frozen 8 s - reported from the
@@ -499,7 +497,7 @@ options: `skipButtons` +/-10s, `enableSmoothSeeking`, `experimentalSvgIcons`,
   never pay for a player they don't open), and the episode's PlaybackInfo
   when the show pane opens, cached by itemId+quality+track. **It never touches
   the HLS manifest** - a pre-started stream would remux a whole episode to
-  disk for a show nobody plays (jellyfin#16608 again). With both, Watch
+  disk for a show nobody plays (jellyfin#16608). With both, Watch
   costs only the stream start (~2.4 s, of which ~1.7 s is Jellyfin's segment
   0). `loadVideoJs()` must stay shared - a private `import('video.js')`
   wouldn't be covered by the preload.
@@ -537,8 +535,8 @@ options: `skipButtons` +/-10s, `enableSmoothSeeking`, `experimentalSvgIcons`,
   a scroll container that breaks `position: sticky`.
 - Unified controls: season/year row, then `{yourName}:` + pre/post on the
   left, `2nd user:` + combobox + pre/post on the right. Default sort is
-  `rankA` (your ranking), not `diff`. Desktop caps content at the same
-  `calc(100vw - 40rem)` 2cols cap as logged-out Home; heatmap legend +
+  `rankA` (your ranking), not `diff`. The season row takes logged-out Home's
+  `calc(100vw - 40rem)` 2cols cap; the cards cap at 42/54/64rem; heatmap legend +
   Share-as-image are desktop-only.
   Pre/post-watch order is toggleable per user independently.
 
@@ -693,19 +691,16 @@ for the same reason. What lives nowhere else:
   explicit `?season=` still wins - `/admin/sonarr` deep-links here.
 - **A row whose problem is the match links to `/admin/matching?season=&year=`**
   (*Fix match*) - no id, a guess, Sonarr rejecting the id, a TMDB-only match.
-  That page reads the query params **once at mount**, falling back to the calendar
-  season on anything unrecognised, so a stale link cannot fight a reviewer
+  That page reads the query params **once at mount**, falling back to the default
+  season above on anything unrecognised, so a stale link cannot fight a reviewer
   mid-review.
 - The size estimate is a **median** (0.38 GB/episode, measured 2026-08-04 over a
   random 500-episode sample) with a p90 alongside it, and entries with no episode
   count are labelled as assumed rather than folded silently into the total. It
   says the figure is likely low - see *A quality profile invalidates the size
   estimate* in `backend/CLAUDE.md`.
-- **Grouped by season, alphabetical inside.** A season with nothing on the list
-  says why *and when that changes* ("0 on the list, 38 waiting to air - the
-  earliest joins around 16 Sept"), which turns the most alarming number on the
-  page into a schedule. Posters come from `coverImage.medium`, already in
-  `SeasonCache`, so they cost no extra fetch.
+- Posters come from `coverImage.medium`, already in `SeasonCache`, so they
+  cost no extra fetch.
 - **Air-date outliers are marked.** Measured across WINTER/SPRING/SUMMER 2026,
   **116 of 119 proposals sit within 14 days of their season's median premiere**,
   so a row outside that is genuinely unusual - it is the one that gets grabbed
@@ -772,7 +767,7 @@ scope (`/admin/sonarr`), but production - and its data is keyed by YouTube video
 id rather than by series. **Trailers only**; Jellyfin episode subtitle tracks are
 a different subsystem with no cache table and are deliberately not reported.
 Four blocks: overall tiles, the schedule, a this-season/next-season summary
-sharing columns, then one table of trailers per season. What lives nowhere else:
+sharing columns, then one table of trailers. What lives nowhere else:
 
 - **Download health leads the page, and only shouts when it is bad.** A stale
   yt-dlp broke every new trailer's download for months and the only place it
@@ -823,7 +818,7 @@ sharing columns, then one table of trailers per season. What lives nowhere else:
   renders `btn-ghost` with a transparent background *and* border until hover, so
   at rest it is indistinguishable from plain text - a real complaint about this
   page's first version. `link-hover` has the identical problem for sortable
-  headers. `btn-ghost` is still used ~19 times elsewhere in the app.
+  headers. `btn-ghost` is still used elsewhere in the app.
 - **The champion card keeps "last upload seen" AND shows "last run reported".**
   The Sunday job is a Windows Scheduled Task on someone's PC and the server
   cannot observe it, so the upload timestamp is never called a run. The run now
@@ -903,8 +898,8 @@ the root guide. What lives nowhere else:
   problem counts as wanted, and the page says so. Needs attention is grouped by
   problem, worst first. The match control is Sonarr-import style: picking
   fills, and only Confirm saves.
-- **Rows sort by display title.** The API returns AniList id order, which reads
-  as arbitrary.
+- **Rows sort by level, then display title.** The API returns AniList id
+  order, which reads as arbitrary.
 - **Run sweep now** fires `POST /identity/sweep` and polls the sweep summary
   until the run finishes. It updates the status line only - rows never reload
   out from under a review in progress - and reports `remaining`/`retired`
@@ -944,9 +939,8 @@ one of them clears an email), `data-svc-row` + `data-svc-state` + `data-probe-no
 `data-nickname-row`. Extend that set rather than keying a new test to button
 text - a copy edit should not be able to turn a test green by accident.
 
-Fixed on the way past: both drag sidebars emitted `<title id="drag-title">`
-inside *every* row, so the id was duplicated and each row's `aria-labelledby`
-pointed at the first row's title. It is `drag-title-{item.id}` now.
+Each drag-sidebar row's handle `<title>` has its own id, `drag-title-{item.id}`:
+a shared id would point every row's `aria-labelledby` at the first row's title.
 
 ### Misc
 

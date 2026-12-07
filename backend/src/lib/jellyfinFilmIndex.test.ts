@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { getFilmIndex, __setFilmIndexForTest } from './jellyfinFilmIndex';
+import { jellyfinApi } from './jellyfinApi';
 
 const api = {} as any;
 
@@ -84,12 +87,27 @@ test('the film list is asked for as the playback account', async () => {
   // folders (BoxSet) instead of the films, so those films were never in the
   // index (measured 2026-12-06: 6,821 vs 6,831 with a TMDB id). The series
   // listing had the same gap and hid 17 shows.
-  const asked: Array<string | undefined> = [];
-  __setFilmIndexForTest({
-    fetch: async (_api: any, userId?: string) => { asked.push(userId); return {}; },
-    load: async () => null,
-    save: async () => {},
+  // The real fetch, over HTTP to a stand-in server: a fake fetch would prove
+  // the user reaches the fetcher, not that the request carries it.
+  const asked: URL[] = [];
+  const server = http.createServer((req, res) => {
+    asked.push(new URL(req.url ?? '/', 'http://x'));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({
+      Items: [{ Id: 'film1', Name: 'A Film', ProductionYear: 2026, ProviderIds: { Tmdb: '77' } }],
+      TotalRecordCount: 1,
+    }));
   });
-  await getFilmIndex(api, 'playback-user');
-  assert.deepEqual(asked, ['playback-user'], 'the film list was fetched without the playback account');
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const realApi = await jellyfinApi({ url: `http://127.0.0.1:${port}`, apiKey: 'test-key' });
+    __setFilmIndexForTest({ load: async () => null, save: async () => {} });
+    const index = await getFilmIndex(realApi, 'playback-user');
+    const userIds = asked.map((u) => u.searchParams.get('userId') ?? u.searchParams.get('UserId'));
+    assert.deepEqual(userIds, ['playback-user'], 'the film list was fetched without the playback account');
+    assert.equal(index['77']?.itemId, 'film1', 'the answer to that request did not reach the index');
+  } finally {
+    server.close();
+  }
 });

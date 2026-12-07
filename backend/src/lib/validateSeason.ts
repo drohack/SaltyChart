@@ -28,8 +28,8 @@ export function isValidYear(y: unknown): boolean {
 /**
  * An optional `?season=&year=` override: both or neither, and both valid.
  * `refs: null` means "neither was sent - use the route's default seasons".
- * Shared by `/api/sonarr` (`/push`, `/push/preview`, `/report`) and
- * `/api/translate/report`, which each carried an identical copy.
+ * Shared by `/api/sonarr` (`/push/preview`, `/report`) and
+ * `/api/translate/report`.
  */
 export function seasonOverride(
   season: string | undefined,

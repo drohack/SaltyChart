@@ -10,9 +10,9 @@
  * the real caller sends measures a program you don't ship" rule, and this file
  * is the place it is easiest to get wrong.
  *
- * YouTube alone is `passiveOnly`: its failure mode IS request volume, so a
+ * YouTube is `passiveOnly`: its failure mode IS request volume, so a
  * synthetic probe risks deepening the bot wall it exists to detect. Its record
- * comes from real traffic. Everything else is probed - including AniList, which
+ * comes from real traffic, as PyPI's does. AniList is probed, though it
  * was passive at first on the theory that a probe would compete with its shared
  * ~30/min budget. One request a day is 0.002% of that budget, and AniList is
  * called ONLY from the /api/anime route, so without a probe a quiet server

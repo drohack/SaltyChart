@@ -166,8 +166,8 @@ router.put('/alerts', express.json({ limit: '16kb' }), requireAuth, requireAdmin
  * POST /api/status/probe - check now.
  *
  * `force` runs every probeable service regardless of when it last ran; the
- * passive-only ones stay unprobed even here, because a hand-fired YouTube or
- * AniList request would compete with the very thing being measured.
+ * `passiveOnly` ones stay unprobed even here - a hand-fired YouTube request
+ * would add to the request volume that trips its bot wall.
  */
 router.post('/probe', express.json({ limit: '1kb' }), requireAuth, requireAdmin,
   async (_req: AuthRequest, res: Response) => {

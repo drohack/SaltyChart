@@ -1499,8 +1499,8 @@ def test_remote_accept_visible(page, backend: str, frontend: str):
                       json={"items": items}, timeout=120)
     verdicts = a.json() if a.status_code == 200 else {}
 
-    # The marker makes THIS row findable among real resolver rows the dev DB
-    # may hold - the note renders verbatim next to the "our lookup" badge.
+    # Tags the seeded row's note, so one left behind in the dev DB is
+    # recognisable as a test row. The page finds the row by its title.
     marker = "ui-test-seed"
     step(20, "step 2/6: seeding a remote title-text accept the older clauses can't see")
     mid = None
@@ -1511,8 +1511,7 @@ def test_remote_accept_visible(page, backend: str, frontend: str):
             continue
         cand, titles = s["id"], next(i["titles"] for i in items if i["mediaId"] == s["id"])
         # The page renders english-else-romaji as the row title - the locator
-        # anchor. (A marker in the note used to serve this, until the raw note
-        # stopped being rendered as text.)
+        # anchor.
         seed_title = ((s.get("title") or {}).get("english")
                       or (s.get("title") or {}).get("romaji") or str(s["id"]))
         w = requests.put(f"{backend}/api/jellyfin/identity", headers=ah, timeout=15,
@@ -2223,6 +2222,13 @@ def test_viewer_can_pick_the_right_show(page, backend: str, frontend: str, token
     page.locator("[data-pick-input]").fill("zzz no such show zzz")
     page.keyboard.press("Enter")
     page.wait_for_timeout(800)
+    # Read from the server: Rank it keeps the pane (and the picker) open, so
+    # the screen alone cannot show the show was marked watched.
+    mine = requests.get(f"{backend}/api/list", params={"season": SEEDED_SEASON, "year": SEEDED_YEAR},
+                        headers={"Authorization": f"Bearer {token}"}, timeout=15).json()
+    assert not any(e.get("mediaId") == mid and e.get("watched") for e in mine), (
+        "Enter in the library search marked the show being corrected as watched - the "
+        "window-level key handler took the keystroke from the search box")
     assert page.locator("[data-pick-dropdown]").count(), (
         "Enter in the library search closed the picker - the window-level modal "
         "key handler is still marking the show watched out from under it")
@@ -2828,8 +2834,10 @@ def test_phone_popup_sheet(page, backend: str, frontend: str, token: str):
     the sheet with the show already being placed. Hiding the list goes back to
     the show - and must not count as the viewer choosing to hide My List.
     """
-    step(55, "step 1/4: seeding two shows, My List hidden by choice, opening Home at 375x667")
-    ids = season_ids(backend, 2)
+    # Ten shows, so rows reach the hide tab halfway down the screen: with two
+    # nothing could cover the tab and its check in step 4 could not fail.
+    step(55, "step 1/4: seeding ten shows, My List hidden by choice, opening Home at 375x667")
+    ids = season_ids(backend, 10)
     seed_list(backend, token, ids)
     size = page.viewport_size
     page.goto(frontend)
@@ -2877,7 +2885,12 @@ def test_phone_popup_sheet(page, backend: str, frontend: str, token: str):
         step(55, "step 4/4: hiding My List goes back to the show, and is not saved as a choice")
         tab = 'aside button[aria-label="Hide My List"]'
         tb = page.locator(tab).bounding_box()
-        assert page.evaluate(on_top, [tab, tb["x"] + tb["width"] / 2, tb["y"] + tb["height"] / 2]), (
+        mid_y = tb["y"] + tb["height"] / 2
+        assert page.evaluate("""(y) => [...document.querySelectorAll('aside [data-list-row]')].some(r => {
+                const b = r.getBoundingClientRect(); return b.top <= y && y <= b.bottom; })""", mid_y), (
+            "no My List row sits level with the hide tab, so this flow cannot see the tab covered - "
+            "seed more shows")
+        assert page.evaluate(on_top, [tab, tb["x"] + tb["width"] / 2, mid_y]), (
             "My List's hide tab is covered by its rows while a show is being placed")
         page.click(tab)
         page.wait_for_timeout(500)
@@ -4488,11 +4501,8 @@ def wait_for_batch_exit(backend: str, ah: dict, since: float, budget_s: int = 18
 def test_subtitle_batch_button(page, backend: str, frontend: str):
     """/admin/subtitles can actually START a batch.
 
-    The trigger existed from the beginning - `POST /api/translate/batch`, admin
-    only, with a 409 guard shared with the auto-scheduler - and nothing on
-    screen ever reached it, so starting a run meant curl. The page showed the
-    schedule, the live tail and the last run's exit code: everything except the
-    button.
+    This page holds the only control for `POST /api/translate/batch` (admin
+    only, with a 409 guard shared with the auto-scheduler).
 
     ALERTS ARE SWITCHED OFF around this. A batch that exits non-zero mails the
     admins, and since alerts default to the owner that is a real inbox. A test
@@ -4751,12 +4761,21 @@ def test_matching_shows_sonarr_problems(page, backend: str, frontend: str):
         rows = page.locator("[data-matching-list] li[data-matching-row]")
         def present(s):
             return rows.filter(has_text=title(s)).count() > 0
+        # The status first, read under Everything, where the row is listed
+        # whatever its status: a page ignoring the report falls back to the
+        # show's own identity status, and whether THAT keeps the row in Needs
+        # attention depends on live data.
+        page.locator("[data-chip='all']").click()
+        page.wait_for_timeout(300)
+        hit = rows.filter(has_text=title(rejected_by_sonarr)).first
+        assert hit.count() and hit.get_attribute("data-level") == "broken" \
+            and "sonarr rejected" in (hit.text_content() or "").lower(), (
+            "the Sonarr rejection is listed without its red status or its reason")
+        page.locator("[data-chip='attention']").click()
+        page.wait_for_timeout(300)
         assert present(rejected_by_sonarr), (
             "a Sonarr rejection is missing from Needs attention on /admin/matching - "
             "the page is not reading the Sonarr report")
-        hit = rows.filter(has_text=title(rejected_by_sonarr)).first
-        assert hit.get_attribute("data-level") == "broken" and "sonarr rejected" in (hit.text_content() or "").lower(), (
-            "the Sonarr rejection is listed without its red status or its reason")
         assert present(wanted_no_id), "a wanted show with no id is missing from Needs attention"
         assert not present(unwanted_no_id), (
             "a problem on a show nothing wants is in Needs attention - it must stay out "

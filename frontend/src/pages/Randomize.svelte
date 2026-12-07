@@ -18,7 +18,6 @@ import { navigate } from '../lib/navigate';
 
 /** Set when a hide/show write failed and the optimistic change was put back. */
 let hideWriteError = '';
-// Reactive trigger for title-language changes
 
   import type { Season } from '../stores/season';
 
@@ -423,9 +422,6 @@ let hideWriteError = '';
     }
   }
 
-  // A plain function so the reactive block that calls it neither reads nor
-  // writes `showPlayer` directly (which would drag extra invalidations
-  // into that statement).
   /**
    * "Not the right show?" - let the viewer pin this entry to a library item.
    *
@@ -569,6 +565,9 @@ let hideWriteError = '';
     }
   }
 
+  // A plain function so the reactive block that calls it neither reads nor
+  // writes `showPlayer` directly (which would drag extra invalidations
+  // into that statement).
   function closePlayer() {
     if (showPlayer) showPlayer = false;
   }
@@ -898,9 +897,7 @@ let hideWriteError = '';
    * viewport until a reload. Measured with a 19 MB PNG; nothing was stored and
    * nothing was said.
    *
-   * Every other storage write in this app is already wrapped (`stores/options.ts`,
-   * `stores/season.ts`, `Home.savePrefs`); this block was the outlier. Returns
-   * false so the caller can drop the image it could not keep.
+   * Returns false so the caller can drop the image it could not keep.
    */
   function persistImage(key: string, value: string | null): boolean {
     try {
@@ -956,8 +953,8 @@ let hideWriteError = '';
 
   // Warm the availability cache for every wheel item as soon as the
   // list is ready, so the pane's Watch button is there instantly instead of
-  // popping in ~1s after open. The store dedups + caches per mediaId, so
-  // re-runs of this reactive block are no-ops.
+  // popping in ~1s after open. The store caches each definite answer per
+  // mediaId, so a re-run asks only about shows still unanswered.
   // mediaId -> is it in the library (absent = not checked yet). Drives both
   // the Watch button and the "Hide Not in Library" button's enabled state.
   let libraryAvailability = new Map<number, boolean>();
@@ -1811,7 +1808,7 @@ $: {
 </script>
 
 <main class="pb-0 flex flex-col gap-2">
-  <!-- Controls aligned to header (matches the width pattern on Home and Compare) -->
+  <!-- Controls aligned to header (the width pattern Compare and logged-out Home use) -->
   <div class="w-full sm:max-w-[calc(100vw-32rem)] 2cols:sm:max-w-[calc(100vw-40rem)] sm:mx-auto [&>*]:!mb-0">
     <SeasonSelect
       bind:season
@@ -2034,7 +2031,7 @@ $: {
                     ? 'Still checking which shows the library has...'
                     : hasNonLibraryVisible
                     ? "Hide every unwatched show the library doesn't have (confirmed matches only)"
-                    : 'Nothing to hide - every unwatched show is in the library'}
+                    : 'Nothing to hide - no unwatched show on the wheel is known to be missing from the library'}
                 >
                   {#if hidingNonLibrary}<span class="loading loading-spinner loading-xs"></span>{/if}
                   Hide Not in Library
@@ -2051,7 +2048,7 @@ $: {
                     ? 'Still checking the library...'
                     : hasNotEnglishVisible
                     ? 'Hide shows you cannot watch in English: not in the library, or the episode has no English subtitles and no English audio (a signs-only track does not count)'
-                    : 'Nothing to hide - every shown show is in the library with English subtitles or audio'}
+                    : 'Nothing to hide - no unwatched show on the wheel is known to lack English'}
                 >
                   {#if hidingNotEnglish}<span class="loading loading-spinner loading-xs"></span>{/if}
                   Hide Not English
@@ -2182,7 +2179,6 @@ $: {
         on:click={showUnwatched}
       >
         <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <!-- Chevron pointing left (<) -->
           <!-- Chevron pointing right (>) -->
           <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
         </svg>
@@ -2329,9 +2325,10 @@ $: {
 
   {#if showModal && selected}
     <!-- The show REPLACES the wheel: a pane filling the wheel area, one
-         fixed layout from the moment the spin lands (poster, a 16:9 video box,
-         titles and actions on top). Watch only starts the video inside the box,
-         so nothing moves. Sized from --area-size, so it never scrolls.
+         fixed layout from the moment the spin lands (titles on top, a 16:9
+         video box with the poster as its cover, actions at the foot). Watch
+         only starts the video inside the box, so nothing moves. Sized from
+         --area-size, so it never scrolls.
          The layout is built for a PC. On a phone (below `sm`) it is a
          full-screen sheet instead - see `.pane-box` in the styles. -->
     <div class="inline-card absolute inset-0 z-[35] lg:pr-[calc(21rem+7px)]" class:pane-tucked={sessionMode} data-inline-card>
@@ -2461,8 +2458,8 @@ $: {
                 />
               {:else}
                 <!-- Before play: the poster, blurred, with the Watch button on it.
-                     The library only serves 180px episode thumbnails, which would
-                     blur worse stretched to this box. -->
+                     Our library image proxy asks Jellyfin for 180px-high images,
+                     which would blur worse stretched to this box. -->
                 <div class="absolute inset-0 bg-center bg-cover scale-125 blur-xl opacity-70"
                   style="background-image: url({selected.coverImage?.extraLarge ?? selected.coverImage?.large ?? selected.coverImage?.medium});"></div>
                 <!-- The poster IS the video's cover until Watch. -->
@@ -2492,7 +2489,7 @@ $: {
                 || ($mediaConfigured && $authToken && !watchInfo.unknown && !watchInfo.notAired && !watchInfo.idConfident))}
               <div class="flex items-center gap-2 text-xs h-6">
                 {#if (watchInfo.matchedBy === 'title' && watchInfo.titleTier !== 0) || watchInfo.unverified}
-                  <span class="text-warning/80 truncate" title={`Matched to "${watchInfo.libraryTitle ?? ''}" without an id to confirm it.`}>&#9888; Might be the wrong show</span>
+                  <span class="text-warning/80 truncate" title={`Matched to "${watchInfo.libraryTitle ?? ''}", but nothing has confirmed it.`}>&#9888; Might be the wrong show</span>
                 {/if}
                 {#if $mediaConfigured && $authToken && !watchInfo.unknown && !watchInfo.notAired && !watchInfo.idConfident}
                   <button class="btn btn-xs btn-outline normal-case shrink-0" data-pick-open on:click={openPicker}>
@@ -2640,9 +2637,6 @@ $: {
     Upload Images
   </button>
 
-<!-- Nickname panel moved further down so its absolute positioning lines up
-     with the Watched sidebar (they share the same relative offset based on
-     DOM order). -->
 </main>
 
 <style>

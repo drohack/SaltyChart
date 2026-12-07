@@ -52,10 +52,6 @@ const rankOptions = [
   // suggestion list for combobox
   /**
    * Options for the second-user combobox.
-   *
-   * Declared as `string[]` until now, which was simply untrue - every write puts
-   * `{ value, label }` in and every read uses `.value`. svelte-check had two
-   * standing errors from that mismatch; typing it honestly clears both.
    */
   let suggestions: Array<{ value: string; label: string }> = [];
   // load matching users (debounced)
@@ -119,8 +115,8 @@ const rankOptions = [
     getSelectedUsername(selectedOther) !== typedOther &&
     // "We asked about exactly this text and the server matched nobody."
     // Gating on an empty list rather than on the absence of an *exact* match
-    // matters: `/api/users?q=` is a prefix search, so mid-typing ("droh" on the
-    // way to "drohack") still returns candidates and must stay quiet. Gating on
+    // matters: `/api/users?q=` is a prefix search, so mid-typing ("ali" on the
+    // way to "alice") still returns candidates and must stay quiet. Gating on
     // `suggestionsFor` rather than `suggestions.length > 0` matters too - an
     // unknown name is precisely the case that comes back empty.
     suggestionsFor === typedOther &&

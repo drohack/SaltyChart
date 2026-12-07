@@ -118,8 +118,9 @@ export type Verdict = 'accept' | 'queue' | 'reject';
 /**
  * The acceptance ladder - pure, so it is unit-testable against the real pairs.
  *
- * Measured against the live library, `daysOff` separates right from wrong by
- * three orders of magnitude and nothing else does:
+ * Measured against the live library, the premiere distance (`deltaMs`, in days
+ * below) separates right from wrong by three orders of magnitude and nothing
+ * else does:
  *
  *   Thunderbolt Fantasy Sword Seekers 4 -> Thunderbolt Fantasy   S4E1     0
  *   Bananya Around the World            -> Bananya               S3E1     1
@@ -185,7 +186,7 @@ export function verdictFor(input: {
   // rung no date vouches for, while TVDB knew the day. PSYREN and Sirotan were
   // auto-add candidates on title text alone while AniList and TVDB agreed on
   // their air date TO THE DAY. Audited over the 8 aired seasons FALL 2024 ->
-  // SUMMER 2026, against the 515 entries the Fribb map independently pairs
+  // SUMMER 2026, against the entries the Fribb map independently pairs
   // (tools/audit_premiere_dates.py, 2026-09-20):
   //
   //   first seasons   345/345 known inside 31d - 100%, 298 of them exact to
@@ -601,9 +602,9 @@ async function searchSkyhookCandidates(
 /**
  * Resolve one entry against the remote metadata sources.
  *
- * Series go to skyhook/TVDB first (see searchSkyhookCandidates) - 1-3 searches
- * whose evidence can settle the entry outright. Only then does the
- * Jellyfin/TMDB fallback run, where **both search kinds are tried**, because
+ * Series go to skyhook/TVDB first (see searchSkyhookCandidates) - at most one
+ * search per title variant, whose evidence can settle the entry outright.
+ * Only then does the Jellyfin/TMDB fallback run, where **both search kinds are tried**, because
  * AniList's `format` does not predict how TMDB files a work: a SPECIAL may be
  * a theatrical short, an OVA may be a film, and a MOVIE may exist only inside
  * a series entry. The format picks which to ask *first*, nothing more - and
@@ -667,8 +668,7 @@ export async function resolveRemoteIdentity(
       // would choose it over other noise.
       //
       // Nothing to merge yet (the TMDB pass hasn't run), but the cross-
-      // reference still completes the pair here - this is the population the
-      // module header measured as carrying a TVDB id and no TMDB one.
+      // reference still completes the pair here.
       const xref = settled.tvdbId ? tmdbForTvdb.get(String(settled.tvdbId)) : undefined;
       const withXref: RemoteCandidate =
         xref && !settled.tmdbId ? { ...settled, tmdbId: xref, tmdbKind: 'tv' } : settled;
@@ -710,18 +710,6 @@ export async function resolveRemoteIdentity(
   return { chosen: pickCandidate(merged, q.airDateMs ?? null)!, candidates: merged, tvdbEvidence };
 }
 
-/**
- * Which candidate to act on. Pure, because the ranking is where the Echo bug
- * lived: the old pick took the FIRST exact title in TMDB relevance order, so a
- * popular 2023 "Echo" beat the entry's own 2026 siblings while the dates
- * proving it wrong sat in the same list.
- *
- * Ranking: dated-within-tolerance exact (closest first - the DIVE IN! pair,
- * 16d over 167d) -> dated-within-tolerance anything (closest first - "Beyond
- * Twilight" at 0d over a same-named 2007 work) -> undated exact, tie-broken by
- * year distance when both sides know one -> first candidate, exactly as before,
- * which the ladder then queues if a date refuted it.
- */
 /**
  * Collapse candidates that provably describe the same show.
  *
@@ -779,6 +767,18 @@ export function mergeCrossReferencedCandidates(
   return out;
 }
 
+/**
+ * Which candidate to act on. Pure, because the ranking is where the Echo bug
+ * lived: the old pick took the FIRST exact title in TMDB relevance order, so a
+ * popular 2023 "Echo" beat the entry's own 2026 siblings while the dates
+ * proving it wrong sat in the same list.
+ *
+ * Ranking: dated-within-tolerance exact (closest first - the DIVE IN! pair,
+ * 16d over 167d) -> dated-within-tolerance anything (closest first - "Beyond
+ * Twilight" at 0d over a same-named 2007 work) -> undated exact, tie-broken by
+ * year distance when both sides know one -> any other exact, closest premiere
+ * first -> the first candidate.
+ */
 export function pickCandidate(all: RemoteCandidate[], airDateMs: number | null): RemoteCandidate | null {
   if (!all.length) return null;
   const delta = (c: RemoteCandidate) => premiereDelta(c.premiereDate, airDateMs);
@@ -1305,16 +1305,13 @@ async function episodeDeltaMs(
 }
 
 /**
- * Re-grade rows stored before candidates carried premiere dates.
+ * Re-grade machine-decided rows written by an older resolver.
  *
- * Every pre-feature accept was decided blind to the day-precision evidence the
- * search response already contained; this re-resolves those rows through the
- * current ladder - verifying the accepts the date vouches for, flagging the
- * ones it refutes (Echo), and promoting queued rows whose localized-title
- * match only a date could see. Selection key: a row is legacy exactly when its
- * stored candidates lack the `premiereDate` key, and every rewrite stamps the
- * key, so the pass is self-terminating rather than a permanent tax on the
- * provider.
+ * Re-resolves each row `needsRegrade` selects (`resolverVersion` below
+ * `RESOLVER_VERSION`) through the current ladder - verifying the accepts a
+ * date vouches for, flagging the ones it refutes (Echo), and promoting queued
+ * rows only a date could settle. Every exit stamps the current version, so the
+ * pass is self-terminating rather than a permanent tax on the provider.
  *
  * Conservative on purpose: confirmed, rejected and manual rows are never
  * touched, and a verdict of `reject` here writes `pending` (review) rather
@@ -2079,7 +2076,7 @@ export async function runRemoteIdentitySweep(
     const rg = await regradeStoredRows(api, index, entryById, opts?.regradeMax ?? REGRADE_PER_RUN);
     if (rg.regraded) {
       console.log(
-        `[identity] re-graded ${rg.regraded} stored row(s) with premiere dates ` +
+        `[identity] re-graded ${rg.regraded} stored row(s) from an older resolver ` +
           `(${rg.promoted} promoted, ${rg.flagged} flagged for review)`
       );
     }

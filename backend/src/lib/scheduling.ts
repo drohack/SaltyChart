@@ -20,10 +20,10 @@
  * fail towards the safe side, which for a limiter is "protect" and for a job
  * that writes to Sonarr and sends mail is "don't".
  *
- * There is no escape hatch on purpose. Every gated job already has a manual
- * trigger a human can press - Run sweep now, POST /push, the Run-now batch
- * button - so the timer itself never needs exercising locally, and a knob for
- * it would be one nobody turns except by accident.
+ * There is no escape hatch on purpose. Every gated job but the yt-dlp updater
+ * and the Sunday-silence check has a manual trigger - Run sweep now, POST
+ * /push, the Run-now batch button - so the timer never needs exercising
+ * locally, and a knob for it would be one nobody turns except by accident.
  */
 export function scheduledJobsAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.NODE_ENV === 'production';

@@ -83,9 +83,8 @@ export async function checkToken(token: string | undefined): Promise<TokenCheck>
   // session is still invalidated, which is the whole threat here. A claimless
   // token can therefore only come from something signing with JWT_SECRET
   // directly: the scripts in `tools/` that mint `{ id }` admin tokens
-  // (test_jellyfin, test_sonarr, test_ui_interactions, test_api_negative,
-  // sonarr_dryrun). Rejecting those buys nothing, because anything holding the
-  // secret can forge any `v` it likes.
+  // (grep `tools/` for `jwt.sign`). Rejecting those buys nothing, because
+  // anything holding the secret can forge any `v` it likes.
   //
   // Defaulting to 0 instead - the first version of this - looked equivalent and
   // was not: it worked only until the admin's password was changed once, and

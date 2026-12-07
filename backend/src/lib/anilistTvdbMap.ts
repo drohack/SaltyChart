@@ -215,7 +215,7 @@ async function readStored(): Promise<{ map: Record<string, string>; tmdb: Record
   return { map: parse(raw), tmdb: parse(rawTmdb), fetchedAt: at, etag };
 }
 
-/** Mark the stored copy as verified-current without rewriting 7,179 pairs. */
+/** Mark the stored copy as verified-current without rewriting every pair. */
 async function touchFetchedAt(): Promise<void> {
   await setAppConfig(FETCHED_AT_KEY, String(Date.now()));
 }
@@ -239,9 +239,9 @@ async function store(pairs: Pairs, etag: string | null): Promise<void> {
 
 /**
  * Make sure the in-memory map is populated, refreshing from upstream when the
- * stored copy is older than a week. Never throws: on any failure we keep
- * whatever we already have (possibly nothing) and matching falls back to
- * titles alone.
+ * stored copy is due (`refreshDue`), or when forced. Never throws: on any
+ * failure we keep whatever we already have (possibly nothing) and matching
+ * falls back to titles alone.
  */
 export async function ensureAnilistTvdbMap(force = false): Promise<void> {
   if (_loaded && !force) return;

@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // Searching the held library so a VIEWER can correct a wrong match.
 //
-// The Randomize pop-up is where a bad match is actually noticed - /admin/matching
+// Randomize's show pane is where a bad match is actually noticed - /admin/matching
 // is where it can be fixed, and nobody goes there. This is the search behind the
-// pop-up's "Not the right show?" picker.
+// pane's "Not the right show?" picker.
 //
 // It offers LIBRARY ITEMS, never the resolver's stored candidates. Candidates
 // are TMDB/TVDB ids, and most of them aren't held - that is usually *why* a row

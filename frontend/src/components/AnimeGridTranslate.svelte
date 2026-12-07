@@ -11,7 +11,7 @@ import DOMPurify from 'dompurify';
   export let hideAdult: boolean = false;
   export let inListIds: Set<number> = new Set();
   export let watchedIds: Set<number> = new Set();
-  // "Catch up" filter: show only items in otherUserRatedIds that aren't in watchedIds
+  // "Catch up" filter: show only items in otherUserRatedIds that aren't in inListIds
   export let catchUpMode: boolean = false;
   export let otherUserRatedIds: Set<number> = new Set();
   /** Runs before a card button writes to the list - Home sends its waiting My List save first (`settleListSave`). */

@@ -43,7 +43,7 @@ yt-dlp is self-upgraded before the first download unless --no-update/--dry-run.
 Scheduling: auto-scheduled by the backend (index.ts) on Wednesdays 2-4am,
 50 days before season start.
 
-Can also be triggered from the Options modal (admin only) via POST /api/translate/batch.
+Can also be started from /admin/subtitles (Run now, admin only) via POST /api/translate/batch.
 """
 
 import argparse
@@ -476,8 +476,7 @@ def main():
 
     # The verdict is the LAST line and the exit code. The backend's
     # persistBatchRun() stores the code and the log tail, and /admin/subtitles
-    # already renders a non-zero code as a failed run - it just never received
-    # one before, because this function used to end here with no exit at all.
+    # renders a non-zero code as a failed run.
     code, line = run_verdict(RUN_STATS["attempted"], RUN_STATS["errors"], RUN_STATS["kinds"], RUN_STATS["aborted"])
     print(line, flush=True)
     return code

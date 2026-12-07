@@ -132,7 +132,7 @@ export function identityStatus(f: IdentityFacts): Finding {
   if (f.rejected) return { level: 'ok', code: 'rejectedByHand', text: 'Marked not-in-library by hand' };
   if (f.confirmed) return { level: 'ok', code: 'matched', text: 'Human-confirmed match' };
   if (f.grade === 'viewerPick') {
-    return { level: 'check', code: 'viewerPick', text: `A viewer picked this from the Watch pop-up - ${(f.note ?? '').replace(/^viewer:\s*/, '')}` };
+    return { level: 'check', code: 'viewerPick', text: `A viewer picked this on Randomize - ${(f.note ?? '').replace(/^viewer:\s*/, '')}` };
   }
   if (f.hasId && f.pending) {
     return { level: 'check', code: 'guess', text: `Auto-search guess, ${unverifiedBecause(f)}` };
@@ -181,9 +181,10 @@ export function identityStatus(f: IdentityFacts): Finding {
 // ---------------------------------------------------------------------------
 
 /**
- * Rejections that happen AFTER every rule gate. An entry dropped by one of these
- * passed format, adult, sequel and air window (or was forced past them), so it
- * is a show we are trying to have and a problem on it needs attention.
+ * Rejections that happen after the format, adult and sequel gates. An entry
+ * dropped by one of these passed them (or was forced past them;
+ * `outsideAirWindow` is the air-window gate itself), so it is a show we are
+ * trying to have and a problem on it needs attention.
  */
 const WANTED_REASONS = new Set([
   'outsideAirWindow',
@@ -394,8 +395,9 @@ const ID_CODES = new Set(['noId', 'guess', 'ambiguous', 'titleOnly', 'unconfirme
  * Worst finding first, the rest kept as `also`.
  *
  * `waiting` - premiering more than the air window away - softens the identity
- * problems to `waiting`: map coverage is around 55% two months out, so next
- * season would otherwise read as half broken for problems that solve themselves.
+ * problems to `waiting`: far from its premiere a good share of next season has
+ * no TVDB id yet (measured at `DEFAULT_WITHIN_DAYS` in `sonarrSelect.ts`), so it
+ * would otherwise read as broken for problems that solve themselves.
  * Inside the window an id problem is real, because Sonarr would act now.
  */
 export function combine(findings: Finding[], waiting: boolean): EntryStatus {

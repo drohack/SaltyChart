@@ -115,7 +115,7 @@ test('a title-only match is reported as unconfirmed - the Nanoha false positive'
   // Real case: AniList's 2026 "Mahou Shoujo Lyrical Nanoha EXCEEDS" matched the
   // library's 2004 "Magical Girl Lyrical Nanoha". The match still happens (we
   // can't tell from titles alone that it's wrong), but it must NOT claim to be
-  // id-confirmed, so the UI can mark it and Hide-Not-on-Jellyfin can ignore it.
+  // id-confirmed, so the UI can mark it unverified.
   const library = [series('old', 'Magical Girl Lyrical Nanoha', undefined, '81115')];
   const r = matchSeries(
     { tvdbId: null, titles: ['Mahou Shoujo Lyrical Nanoha EXCEEDS', '魔法少女リリカルなのは'] },
@@ -155,7 +155,7 @@ test('a guessed id is positive-only - it must not suppress a working title match
     'a resolver guess that misses must fall through to titles'
   );
   // The same miss from the community map DOES end the lookup - that is the rule
-  // that removed 11 wrong matches, and it stays.
+  // that removed 12 wrong matches, and it stays.
   assert.equal(matchSeries({ tvdbId: '999999', titles: ['Mebius Dust'] }, library), null);
 });
 

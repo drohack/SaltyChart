@@ -294,9 +294,8 @@
   // playlist and repositions its own transcoder for an out-of-range segment,
   // so none of the Plex-era reposition machinery survives here.
   //
-  // What does survive is recovery. That repositioning races Jellyfin's own
-  // segment cleanup on remux/direct-stream jobs (jellyfin#16608), and a burst
-  // of scrubbing can leave a session serving nothing at any offset -
+  // What does survive is recovery. A burst of scrubbing can leave a session
+  // serving nothing at any offset -
   // permanently, since VHS retries a sole playlist forever. Reported from the
   // field, and not reproducible on demand, which is the argument for healing
   // rather than only detecting.

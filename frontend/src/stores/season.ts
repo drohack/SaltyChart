@@ -12,10 +12,9 @@ const STORAGE_KEY = 'season-year';
 // Persisted value expires after CACHE_TTL_MS to ensure we eventually return
 // to the real “current” season when users revisit after a longer break.
 //
-// This is NOT coupled to the backend's SeasonCache TTL, whatever an earlier
-// version of this comment said - it told you to keep the two in sync and named
-// the backend's as 1 h, when `SEASON_TTL_SECONDS` in routes/anime.ts is 6 h, so
-// obeying it would have changed which season the app opens on for no reason.
+// This is NOT coupled to the backend's SeasonCache TTL (`SEASON_TTL_SECONDS`
+// in routes/anime.ts); syncing them would change which season the app opens
+// on for no reason.
 // The two answer different questions: this one decides which season is
 // *remembered* for a returning visitor; the backend's decides how often AniList
 // is re-asked, and serve-stale means its value costs a viewer no latency.

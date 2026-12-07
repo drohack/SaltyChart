@@ -5,7 +5,7 @@
  * **Pure by construction**: nothing here reads the clock, the database or the
  * environment. Every function takes the row it needs plus an explicit `now`, so
  * the whole decision surface unit-tests without a database and without faking
- * timers - the same shape as `sonarrSelect.ts` and `seriesIdentity.ts`. The
+ * timers - the same shape as `sonarrSelect.ts`. The
  * route layer owns the Prisma calls and hands the rows in.
  *
  * The types below are structural on purpose. Importing Prisma's generated types

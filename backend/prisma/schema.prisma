@@ -39,7 +39,7 @@ model User {
   /// admins count whatever this says.
   sonarrTrusted   Boolean   @default(false)
   /// Bumped on every password change so live JWTs stop working. A token with no
-  /// `v` claim reads as 0 - this default - which is what keeps the hand-minted
+  /// `v` claim skips the version check, which is what keeps the hand-minted
   /// admin tokens in `tools/` valid.
   tokenVersion    Int       @default(0)
 

@@ -4,7 +4,7 @@ import { options } from './options';
 // All user names that have at least one nickname in the database.
 export const allUsers = writable<string[]>([]);
 
-// Selected users to display in the nickname modal.
+// Users picked under Randomize's "Nicknames from".
 // Stored as a Set for O(1) lookup.
 export const selectedUsers = writable<Set<string>>(new Set());
 

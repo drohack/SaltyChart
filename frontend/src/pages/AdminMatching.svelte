@@ -495,10 +495,11 @@
       // resolved, identity says which id produced it and whether a human has
       // signed off. Neither alone tells you what needs review.
       //
-      // Chunked at the endpoints' own 100-item limit rather than truncated. A
-      // season can exceed it - FALL 2025 has 128 - and slicing silently hid
-      // every entry past the first hundred, so a review page could report
-      // "nothing needs review" while a third of the season was never looked at.
+      // Chunked at `/availability/batch`'s 100-item limit (the tighter of the two)
+      // rather than truncated. A season can exceed it - FALL 2025 has 128 - and
+      // slicing silently hid every entry past the first hundred, so a review
+      // page could report "nothing needs review" while a third of the season
+      // was never looked at.
       const CHUNK = 100;
       // The Sonarr report for this season, in parallel: it carries the one
       // status per entry (identity + Sonarr + the library) and whether anything
@@ -754,10 +755,10 @@
            tile layouts drifted out of alignment the moment one group gained
            a line the other lacked, and a prose "of those: ..." caption below
            them read as applying to every column instead of one.
-           `entries` = by id + by title + not in library + no id yet, and the
+           `entries` = by id + by title + not in library + no match, and the
            row is ordered that way - unexplained arithmetic reads as a bug
            even when each number is individually right. All-seasons cells the
-           sweep can't know are an em-dash, never a zero. -->
+           sweep can't know are a hyphen, never a zero. -->
       <!-- One panel, two halves: the counts on the left (aligned to the same
            left edge as every other element on this page - a centred table
            would float free of that spine) and, on the right, WHEN they were
@@ -768,9 +769,9 @@
                   flex flex-wrap items-start justify-between gap-x-8 gap-y-3">
         <div class="overflow-x-auto -my-1" data-matching-stats>
           <table class="table table-xs w-auto [&_td]:py-1 [&_th]:py-1">
-          <!-- Two header tiers, because the data is two levels deep and a flat
-               row of eight numbers hid it: columns 1-4 partition `entries`,
-               and the last four partition `no id yet`. Group rules mark both
+          <!-- Two header tiers, because the data is two levels deep: the four
+               columns after `entries` partition it, and the four after `queued`
+               partition that. Group rules mark both
                boundaries. Flat columns had a reader asking which numbers were
                subsets of which - that is the structure failing to say
                something true about the content. -->

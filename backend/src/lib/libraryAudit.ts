@@ -123,7 +123,8 @@ export function classifyJellyfin(streams: JellyfinStream[]): SubState {
 
 /**
  * Sonarr's view: codes only, so a signs-only track reads as `fullEng`.
- * Used only where Jellyfin cannot be matched, and labelled as such on screen.
+ * Used where Jellyfin has no current record of the file: an unmatched series,
+ * or a stale episode.
  */
 export function classifySonarr(file: SonarrFileLite): SubState {
   if (file.subtitles == null && file.audioLanguages == null) return 'unknown';
@@ -138,7 +139,7 @@ export function classifySonarr(file: SonarrFileLite): SubState {
  *
  * Separate from `SubState` on purpose: a dual-audio release with full English
  * subtitles classifies `fullEng`, and the dub would vanish into that verdict.
- * The admin page shows subtitles and dubs as two columns.
+ * The admin page's one English cell names both (`englishSummary`).
  */
 export function hasEnglishAudio(jellyfinStreams: JellyfinStream[] | null, sonarrFile: SonarrFileLite): boolean {
   if (jellyfinStreams && jellyfinStreams.length) {
@@ -273,7 +274,7 @@ const STATE_ORDER: Record<SeriesState | 'error', number> = {
   allSubbed: 4,
 };
 
-/** Problem-first, then by title - the order the admin page renders. */
+/** Problem-first, then by title - the order the stored audit keeps its rows in. */
 export function compareRows(
   a: { state: SeriesState | 'error'; title: string },
   b: { state: SeriesState | 'error'; title: string }

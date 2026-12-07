@@ -70,8 +70,8 @@ test('a successful show lookup IS cached - the sweep asks about one parent repea
 });
 
 test('titleRelated: a collapsed base must not relate - the Re:Born case', () => {
-  // base_title("Re:Zero kara Hajimeru ...") strips at the colon and leaves
-  // "Re". Without a length floor that prefix-relates to every Re-titled work.
+  // A 2-char base like "Re" (an earlier `baseTitles` collapsed Re:Zero to it)
+  // would prefix-relate to every Re-titled work without a length floor.
   assert.equal(titleRelated('Re:Born', ['Re']), false,
     'a 2-char base must never relate - "Re" matched Re:Born in the measurement');
   assert.equal(titleRelated('Reborn!', ['Re']), false);

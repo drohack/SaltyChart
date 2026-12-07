@@ -446,10 +446,9 @@
 
   // ---------------------------------------------------------------- Run now
   //
-  // The trigger existed from the start (`POST /api/translate/batch`, admin-only,
-  // with a 409 guard shared with the auto-scheduler) and nothing on screen ever
-  // reached it, so starting a run meant curl. The page showed the schedule, the
-  // live tail and the last run's exit code - everything except the button.
+  // The only control for `POST /api/translate/batch` (admin-only, with a 409
+  // guard shared with the auto-scheduler). It lives here rather than in the
+  // Options modal, which holds per-viewer preferences.
   //
   // It runs the SERVER batch, which is the `medium` model on CPU. It is not and
   // cannot be the champion: `large-v3-split` is Demucs + large-v3 + qwen3.5:9b

@@ -24,8 +24,9 @@ const memory = new LRUCache<string, any[]>({ max: 20, ttl: SEASON_TTL_SECONDS * 
  * coalescing map - dies with the process, which is fine because losing them
  * costs a SQLite read. Losing these costs upstream requests: a fresh backend
  * would believe it has full budget and no key is failing, and immediately go
- * and find out the hard way. A mutation audit restarts the backend ~26 times an
- * hour, so "on restart" is the common case, not the edge case.
+ * and find out the hard way. A mutation audit restarts the backend twice for
+ * every row that edits backend source, so "on restart" is the common case, not
+ * the edge case.
  */
 const RATE_LIMIT_KEY = 'anilistRateLimit';
 const BACKOFF_KEY = 'anilistBackoff';
@@ -399,10 +400,9 @@ router.get('/', async (req, res) => {
     }
 
     // ---------------------- Cache lookup ----------------------
-    // Use empty string to represent "no format filter" because NULL values are
-    // not allowed in composite PRIMARY KEY columns in SQLite.  Using '' keeps
-    // the constraint intact and still distinguishes it from real format
-    // strings such as 'TV'.
+    // "No format filter" is keyed by '' because SQLite lets a NULL into this
+    // primary key and treats every NULL as distinct: a NULL key would never
+    // match its own row, and each unfiltered fetch would add another.
     const cacheKeyFormat: string = format ? format.toUpperCase() : '';
     // `updatedAt` is stored via SQLite's `datetime('now')`, a non-ISO string
     // whose direct Date-parse is implementation-defined - so SQLite converts

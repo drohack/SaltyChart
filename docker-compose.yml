@@ -31,7 +31,8 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       DATABASE_URL: file:/app/prisma/data.db
       # Outgoing mail for password-reset / email-verification codes. Optional:
-      # unset, the app runs normally and only the coded reset paths refuse.
+      # unset, the app runs normally and only the routes that mail a code
+      # (the coded reset, adding an email) refuse.
       # Defaulted to empty so compose doesn't warn when they're absent from .env.
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-465}

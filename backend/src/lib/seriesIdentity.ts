@@ -14,12 +14,12 @@ import { classifyMatch, type MatchableSeries, type MatchTier } from './animeMatc
 //
 // Resolution order:
 //   1. our override table  - always wins, and is how a bad match gets fixed once
-//   2. the community map   - answers 94% of TV, 0% of the rest
+//   2. the community map   - answers 94% of TV, far less of other formats
 //   3. a remote lookup we make ourselves (see remoteIdentity.ts), which fills
 //      about half of what the map misses and is POSITIVE-ONLY
 //   4. nothing             - and only then may titles be consulted
 //
-// The override table is an *overlay*, not a mirror. Copying all 7,179 map rows
+// The override table is an *overlay*, not a mirror. Copying every map row
 // into it would mean maintaining a second stale copy of something already
 // correct; rows exist only where we know better than the map or the map is
 // silent.
@@ -57,7 +57,7 @@ export interface Identity {
   pending: boolean;
   /** What the resolver matched against, so a reviewer needn't re-search. */
   matchedTitle: string | null;
-  /** The lookup's top candidates (up to eight), best-first. Drives the review picker. */
+  /** Every candidate the lookup gathered (not capped). Drives the review picker. */
   candidates: RemoteChoice[] | null;
   /** How the id was arrived at, e.g. "remote: air date 3d". Shown when reviewing. */
   note: string | null;
@@ -102,8 +102,7 @@ export interface RemoteChoice {
   image?: string | null;
   /**
    * Day-precision premiere (`yyyy-mm-dd`). Present (possibly null) on rows
-   * stored since the resolver read dates; its ABSENCE is how the sweep's
-   * re-grade pass recognises a row decided blind to them.
+   * stored since the resolver read dates; absent on older ones.
    */
   premiereDate?: string | null;
 }
@@ -141,8 +140,8 @@ let _loaded = false;
  * handlers used to do this themselves, which left the daily sweep's writes
  * uncovered and never rewrote the persisted blob, so a restart inside the
  * debounce window resurrected the pre-correction verdict. The cache registers
- * here instead; every writer - admin PUT/DELETE and all three sweep call
- * sites - then notifies without knowing the cache exists.
+ * here instead; every writer - the admin and viewer routes and the sweep -
+ * then notifies without knowing the cache exists.
  */
 const _changeListeners: Array<(anilistId: number) => void> = [];
 
@@ -597,7 +596,7 @@ export function viewerMayReplace(existing: Identity | null): boolean {
 /**
  * Do we actually KNOW which show this is?
  *
- * The single definition, so the Watch pop-up's correction picker and the Sonarr
+ * The single definition, so Randomize's correction picker and the Sonarr
  * page cannot drift apart on what "certain" means. A rejection counts: "this is
  * definitively not in the library" is knowledge too, and it must suppress the
  * title fallback rather than invite a correction.
@@ -622,7 +621,7 @@ export function idIsAuthoritative(identity: Identity): boolean {
 }
 
 /**
- * Is this a resolver id nothing has vouched for - the Watch pop-up's
+ * Is this a resolver id nothing has vouched for - Randomize's
  * `unverified` badge?
  *
  * Date-verified rows are NOT flagged: /admin/matching renders them

@@ -5,7 +5,7 @@ import { requireAuth, AuthRequest } from '../middleware/auth';
 
 const router = Router();
 
-// Default preferences for new or unauthenticated users
+// Returned to a signed-in user who has no Settings row yet
 const DEFAULT_OPTIONS = {
   theme: 'SYSTEM',
   titleLanguage: 'ENGLISH',

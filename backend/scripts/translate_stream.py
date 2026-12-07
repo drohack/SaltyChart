@@ -69,8 +69,8 @@ CHAMPION = "large-v3-split"
 # no English track". Matched by CLASS NAME through the exception's MRO, not by
 # importing the package: this module is imported by tools/yt_guard.py on the
 # PreToolUse hook path and must stay stdlib-only at import time. Checked
-# 2026-09-20 against youtube-transcript-api 1.2.4, where every error class
-# subclasses CouldNotRetrieveTranscript; test_run_verdict.py re-checks these
+# against youtube-transcript-api 1.2.4, where all five are
+# CouldNotRetrieveTranscript subclasses; test_run_verdict.py re-checks these
 # names against the installed package (SKIP, not PASS, when it is absent).
 DEFINITIVE_NO_CC = ("NoTranscriptFound", "TranscriptsDisabled", "VideoUnavailable",
                     "VideoUnplayable", "InvalidVideoId")
@@ -193,8 +193,9 @@ def friendly_error(e: Exception) -> str:
     return _FRIENDLY[classify_error(e)]
 
 
-# One classification, three consumers: the viewer's message (`friendly_error`),
-# the daemon's `kind` field, and the backend's hold-on-bot-wall decision. The
+# One classification for every consumer: the viewer's message (`friendly_error`),
+# the daemon's `kind` field and the backend's hold-on-bot-wall decision, the
+# batch scripts' run verdict, and the 403 retry (`should_retry_download`). The
 # backend never re-derives this from the raw text - the phrase list lives here.
 #
 # `botwall` is checked BEFORE `forbidden` on purpose. A YouTube challenge can
@@ -225,8 +226,8 @@ _FRIENDLY = {
 # --- Did the batch run actually work? ----------------------------------------
 # Both batch scripts used to count download errors, print them in a summary,
 # and then fall off the end of main() - exit code 0 regardless. The Sunday GPU
-# run logged `FALL 2026: 3 translated, 46 errors` for four consecutive weeks
-# (Sundays 2026-08-23 through 2026-09-20; the whole history is in
+# run failed most of its downloads week after week (the last of those Sundays
+# logged `FALL 2026: 3 translated, 46 errors`; the whole history is in
 # tools/logs/translate.log - every other file that cites "four Sundays" or
 # "46 of 49" points here) while the Windows Scheduled Task showed
 # lastResult=0x0, because nothing ever turned the count into a verdict. This does.
@@ -244,7 +245,7 @@ _REMEDY = {
     "forbidden": "HTTP 403 on download is a stale yt-dlp, not an auth problem - upgrade it (py -m pip install -U yt-dlp)",
     "botwall": "YouTube is challenging this IP - wait out the cooldown before re-running",
     "unavailable": "trailers private or removed - nothing to fix here",
-    "other": "see the DOWNLOAD ERROR lines above",
+    "other": "see the ERROR lines above",
 }
 
 
@@ -367,11 +368,11 @@ def ensure_ytdlp_current(say=print, timeout_s: int = 300) -> str:
     before = version()
     # --break-system-packages: Debian marks the container's Python "externally
     # managed" and pip refuses to touch it without this. Accepted (as a no-op)
-    # by pip >= 23 everywhere else, including Windows.
+    # by pip >= 23.0.1 everywhere else, including Windows.
     cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "--break-system-packages", "yt-dlp"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
-        # pip < 23 does not know --break-system-packages and exits 2 with "no
+        # pip < 23.0.1 does not know --break-system-packages and exits 2 with "no
         # such option". Retry once without it rather than "failing gracefully"
         # into exactly the stale state this function exists to prevent.
         if r.returncode != 0 and "no such option" in (r.stderr or r.stdout).lower():
@@ -393,9 +394,10 @@ def ensure_ytdlp_current(say=print, timeout_s: int = 300) -> str:
 def should_retry_download(msg: str, attempt: int, max_attempts: int = 2) -> bool:
     """Is this download failure worth exactly one more try?
 
-    ONE definition, imported by `tools/local_translate.py` rather than copied -
-    the MODEL_RANK lesson. The GPU run has its own `download_audio` (it also
-    returns a video URL for frame grabs), so without sharing the POLICY the two
+    ONE definition, reached from `tools/local_translate.py` through
+    `download_with_retry` rather than copied - the MODEL_RANK lesson. The GPU
+    run has its own `download_audio` (it also returns a video URL for frame
+    grabs), so without sharing the POLICY the two
     would drift, and the run that actually lost trailers to this would be the
     one left unfixed.
 
@@ -541,7 +543,7 @@ def transcribe_chunks(model, chunks, tmpdir, full_audio, emit, cancelled=None):
         model: WhisperModel instance
         chunks: list of (start, end) tuples
         tmpdir: temp directory path
-        full_audio: path to full audio WAV
+        full_audio: path to the downloaded audio (any format ffmpeg reads)
         emit: callable(dict) to output each segment/progress
         cancelled: optional threading.Event, checked between chunks
     """

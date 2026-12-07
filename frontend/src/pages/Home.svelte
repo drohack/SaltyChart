@@ -151,8 +151,8 @@ let autoRename = false;
   // Hide adult (18+) content
   let hideAdult = true;
 
-  // "Catch up on another user's ratings" filter - shows only trailers the
-  // selected user has watched that the current user hasn't. Auto-disables
+  // "Catch up on another user's ratings" filter - shows only trailers in the
+  // selected user's list that are not in the current user's. Auto-disables
   // the three hide filters while active and restores them when deactivated.
   let catchUpMode = false;
   let catchUpUser: string | null = null;

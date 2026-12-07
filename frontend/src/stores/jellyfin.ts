@@ -115,7 +115,7 @@ authToken.subscribe((tok) => {
   isAdmin.set(null);
 
   /**
-   * Probe whether a library is configured, retrying until we get a real answer.
+   * Probe whether a library is configured, recording only a definitive answer.
    *
    * "Couldn't ask" is not "there is no library" - the same distinction
    * `unknown` already makes for availability, which this probe was missing.
@@ -127,7 +127,7 @@ authToken.subscribe((tok) => {
    * That is exactly what a deploy looks like from the browser: the backend
    * restarts, this one request hits it mid-restart, and the app quietly decides
    * Jellyfin does not exist until you happen to reload. Only a definitive
-   * answer is recorded now; anything else is retried.
+   * answer is recorded now; anything else leaves `mediaConfigured` null.
    */
   // `apiFetch` retries 5xx and network faults on its own budget and cannot
   // hang; a 4xx is a real answer (bad or expired token) and stops the asking.

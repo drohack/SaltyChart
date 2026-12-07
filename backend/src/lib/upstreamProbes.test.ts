@@ -51,9 +51,9 @@ test('a service nobody has ever checked is due immediately', () => {
 });
 
 test('passive-only services are never due, and force cannot override that', () => {
-  // "Check now" must not become a way to hand-fire a YouTube or AniList request:
-  // those are passive precisely because a synthetic call competes with the
-  // thing it measures.
+  // "Check now" must not become a way to hand-fire a YouTube request: it is
+  // passive precisely because a synthetic call competes with the thing it
+  // measures.
   for (const u of UPSTREAMS.filter((x) => x.passiveOnly)) {
     assert.equal(probeDue(u, rec(), NOW), false, `${u.id} must never be probed`);
     assert.equal(probeDue(u, rec(), NOW, true), false, `${u.id} must resist force too`);

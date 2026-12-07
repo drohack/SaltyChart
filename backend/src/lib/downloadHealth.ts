@@ -15,11 +15,13 @@
  * write down which.
  *
  * What makes it a *signal* rather than a log: consecutive failures. One failure
- * is a private video, a deleted trailer, a flaky minute. A run of them with the
- * same reason is the download path being broken for everyone, which is exactly
- * the state nobody could see last time. Crossing that line logs once, mails the
- * admins once (lib/subtitleAlerts.ts), and recovery does the same - never per
- * failure, or the alert becomes the noise that gets muted.
+ * is a private video, a deleted trailer, a flaky minute. A run of them is the
+ * download path being broken for everyone, which is exactly the state nobody
+ * could see last time. Crossing that line logs once, mails once (the owner
+ * plus any extras on /admin/status, via lib/subtitleAlerts.ts), and recovery
+ * logs once too (its mail is off unless switched on for YouTube on
+ * /admin/status) - never per failure, or the alert becomes the noise that
+ * gets muted.
  *
  * The transitions are pure functions (`failureTransition`, `okTransition`) so
  * the "once, at the crossing" rule is unit-tested. The `record*` wrappers read,

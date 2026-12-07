@@ -36,7 +36,7 @@ export interface Mailer {
   /**
    * Open a connection and authenticate, without sending anything.
    *
-   * `configured()` only reads env vars, so it answers "are five strings set",
+   * `configured()` only reads env vars, so it answers "are three strings set",
    * not "can we actually send" - a dead host, a revoked App Password and a
    * working server all look identical to it. The status page needs the real
    * answer, because the alerting channel is the one thing that cannot report

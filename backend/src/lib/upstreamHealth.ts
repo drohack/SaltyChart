@@ -113,9 +113,9 @@ export interface UpstreamSpec {
    */
   outageWindowMs?: number;
   /**
-   * No probe on purpose. YouTube is the only one: what breaks there is its
-   * tolerance for our requests, so a synthetic probe is the wrong shape - the
-   * argument is in `downloadHealth.ts`.
+   * No probe on purpose. For YouTube, what breaks is its tolerance for our
+   * requests, so a synthetic probe is the wrong shape - the argument is in
+   * `downloadHealth.ts`. PyPI is recorded by the yt-dlp updater's own runs.
    */
   passiveOnly?: boolean;
   /** Skip a probe if one succeeded this recently. Rate-limited services set this high. */
@@ -234,7 +234,7 @@ export const UPSTREAMS: UpstreamSpec[] = [
   {
     id: 'anilist',
     label: 'AniList',
-    impact: 'Seasons cannot refresh. Cached seasons keep serving until their rows age out.',
+    impact: 'Seasons cannot refresh. Cached seasons keep serving, however old.',
     // Higher: AniList answers 429 as normal operation under a shared IP budget,
     // and the existing backoff already handles that without anyone being told.
     brokenAfter: 5,
@@ -263,7 +263,7 @@ export const UPSTREAMS: UpstreamSpec[] = [
   {
     id: 'jellyfin',
     label: 'Jellyfin',
-    impact: 'Availability and playback stop. The pop-up reports "could not ask" rather than "not in library".',
+    impact: 'Availability and playback stop. The Randomize show pane reports "could not ask" rather than "not in library".',
     brokenAfter: 3,
     // Frequent, unlike the third-party APIs above, because this is OUR OWN
     // infrastructure and it fails for ordinary reasons - a reboot, a stopped
@@ -430,8 +430,7 @@ export function okTransition(
   brokenAfter: number,
 ): { next: UpstreamRecord; recovered: boolean } {
   // Announce recovery only from an outage we actually announced. `brokenAfter`
-  // stays in the signature because the downloadHealth twin still takes it and
-  // the agreement test compares them.
+  // is unused here; callers and the agreement test still pass it.
   void brokenAfter;
   return {
     next: {

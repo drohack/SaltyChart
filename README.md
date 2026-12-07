@@ -92,7 +92,7 @@ mistake** - the container simply never sees it.
 | `DATABASE_URL` | **yes** | SQLite path. The server exits `[FATAL]` without it. |
 | `JWT_SECRET` | **yes in production** | Signs session tokens. Production refuses to boot if it is unset or left as the publicly-known `dev-secret`. |
 | `ADMIN_USER_ID` | no (default `1`) | **Bootstrap only.** Names the account that becomes admin on a database that has no admin yet. After that, admin-ness lives on the `User.isAdmin` column and is changed from *Admin -> Users*. |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | no | Outgoing mail for password-reset and email-verification codes. Without them the app runs normally and only the coded reset paths refuse, saying so plainly. Setup notes and one important Gmail trap are in `backend/.env.example`. |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | no | Outgoing mail for password-reset and email-verification codes. Without them the app runs normally and only the routes that mail a code (the coded reset and adding an email) refuse, saying so plainly. Setup notes and one important Gmail trap are in `backend/.env.example`. |
 
 ## Who is the admin
 
@@ -545,8 +545,8 @@ image, so the rollback path is unchanged.
 untracked `.env` next to the server's `docker-compose.yml`. Add the value there,
 then `docker compose up -d`. The variables themselves are already declared in the
 compose file with empty defaults, so a missing one degrades rather than breaking
-the container: unset `SMTP_*` simply means the coded reset paths refuse and say
-why.
+the container: unset `SMTP_*` simply means the routes that mail a code (the coded reset
+and adding an email) refuse and say why.
 
 ### The base image (why deploys are small)
 

@@ -45,9 +45,10 @@ export interface SonarrPushItem {
 /**
  * The bits of an identity this module needs.
  *
- * Structurally a subset of `Identity` (lib/seriesIdentity.ts), declared here so
- * this module imports nothing that touches the DB - `resolveIdentity` passes
- * straight in as the `resolve` argument.
+ * Structurally a subset of `Identity` (lib/seriesIdentity.ts) plus `confident`,
+ * declared here so this module imports nothing that touches the DB;
+ * `sonarrIdentity` in routes/sonarr.ts builds it from `resolveIdentity` and
+ * `isIdConfident`.
  */
 export interface SonarrIdentity {
   tvdbId: string | null;
@@ -70,8 +71,8 @@ export interface SonarrIdentity {
  * The fields of a `SeasonCache` entry this module reads.
  *
  * All optional: the cache holds parsed upstream JSON, so any field can be
- * missing or the wrong shape on some row, and a throw here would 500 a route
- * Sonarr re-reads every few minutes.
+ * missing or the wrong shape on some row, and a throw here would fail the
+ * daily push and /admin/sonarr's report alike.
  */
 export interface SonarrCandidate {
   id?: number;
@@ -93,7 +94,7 @@ export interface SonarrCandidate {
  * episode across every alias - to hunt for a series that has no episodes yet,
  * for months on end.
  *
- * Deliberately NOT `LOOKAHEAD_DAYS` (frontend/src/stores/season.ts), which
+ * Deliberately NOT `LOOKAHEAD_DAYS` (frontend/src/lib/seasons.ts), which
  * governs what the *site displays* and is a different question with its own
  * history. Coupling them would let a display tweak silently change what gets
  * downloaded.
@@ -214,14 +215,14 @@ export function isFirstSeason(entry: SonarrCandidate): boolean {
  * answer. This asks "will it air soon", which it cannot - so a
  * `NOT_YET_RELEASED` entry still has to be judged on its date. An entry with
  * neither an aired status nor a usable date is excluded: an undated future
- * series has nothing for Sonarr to monitor, and Sonarr's re-poll (minutes, not
- * hours) picks it up as soon as it gains a date.
+ * series has nothing for Sonarr to monitor, and the daily push re-judges it
+ * once it gains a date.
  *
  * There is **no lower bound**, deliberately. The season scoping is the past-side
  * bound. Evicting a show once it is N days into its run would drop exactly the
- * entries whose TVDB id only appears *after* they premiere - id coverage climbs
- * from ~40% to 94% of TV once a season is airing, which is why the candidate set
- * is recomputed each run even though each entry is only ever added once.
+ * entries whose TVDB id only appears *after* they premiere, which is why the
+ * candidate set is recomputed each run even though each entry is only ever
+ * added once.
  */
 export function isWithinAirWindow(
   entry: SonarrCandidate,

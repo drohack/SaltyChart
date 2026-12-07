@@ -34,7 +34,7 @@
   ];
 </script>
 
-<!-- No own margin: both admin pages lay children out with a flex gap, and
+<!-- No own margin: AdminShell lays its children out with a flex gap, and
      mb-4 on top of that read as a hole under the tabs. -->
 <div role="tablist" class="tabs tabs-bordered">
   {#each TABS as t}

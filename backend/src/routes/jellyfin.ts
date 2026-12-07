@@ -401,9 +401,9 @@ router.put('/identity', jellyfinLimiter, requireAuth, requireAdmin, async (req, 
     return res.status(400).json({ error: "source must be 'manual' or 'remote'", code: 'BAD_REQUEST' });
   }
   try {
-    // Merged onto the stored row: a field the client didn't send keeps its
-    // stored value, so Confirm doesn't wipe the resolver's provenance (source,
-    // note, candidates) - an explicit value, including null, still changes it.
+    // Merged onto the stored row: provenance the client didn't send (source,
+    // note, matchedTitle, candidates, year) keeps its stored value, so Confirm
+    // doesn't wipe it. Ids and flags always come from this request.
     const identity = await setIdentityOverride(mergeIdentityPatch(rawIdentityOverride(id), {
       anilistId: id,
       tvdbId: tvdbId ? String(tvdbId) : null,
@@ -749,7 +749,7 @@ let _libraryInFlight: Promise<MatchableSeries[]> | null = null;
 let _libraryInFlightForced = false;
 /** When a `fresh` re-check last forced a refetch (throttled below). */
 let _lastLibraryRefresh = 0;
-/** The DB-backed copy, so a restart doesn't refetch the whole library (2271). */
+/** The DB-backed copy, so a restart doesn't refetch the whole library. */
 let _libraryPersisted: { series: MatchableSeries[]; total: number; at: number } | null = null;
 
 /**
@@ -757,8 +757,8 @@ let _libraryPersisted: { series: MatchableSeries[]; total: number; at: number } 
  *
  * The library cache was made restart-safe first, and these two are the same bug
  * in its siblings: they hold answers to real Jellyfin calls, they live only in
- * memory, and restarts are frequent - every dev reload, every deploy, ~26 times
- * an hour during a mutation audit. A cold `availabilityCache` means the next
+ * memory, and restarts are frequent - every dev reload, every deploy, twice per
+ * backend row of a mutation audit. A cold `availabilityCache` means the next
  * wheel load re-derives ~50 shows, each an episodes lookup.
  *
  * The `Map` stays the hot path and its semantics are untouched. All that is
@@ -851,8 +851,8 @@ function toJfSeries(items: BaseItemDto[]): MatchableSeries[] {
       const on = normalizeTitle(String(it.OriginalTitle));
       if (on && !norms.includes(on)) norms.push(on);
     }
-    // Jellyfin has shipped both casings of this key across versions, and the
-    // generated type is an index signature, so both stay.
+    // Both casings occur, depending on the Jellyfin version and installed
+    // providers, and the generated type is an index signature, so both stay.
     const tvdb = it.ProviderIds?.Tvdb ?? it.ProviderIds?.tvdb ?? null;
     // These are Series items, so their Tmdb id is a TMDB *TV* id. Measured on
     // the live library: 2252 of 2271 series carry one, near-identical coverage
@@ -1166,8 +1166,8 @@ async function getFirstEpisode(
 }
 
 /**
- * A Jellyfin media stream in the shape `classifyJellyfin` reads. The Watch
- * pop-up's `english` and /admin/sonarr's audit both map through here, which is
+ * A Jellyfin media stream in the shape `classifyJellyfin` reads. Randomize's
+ * show pane's `english` and /admin/sonarr's audit both map through here, which is
  * what lets them agree about one file by construction.
  */
 function toAuditStream(m: MediaStream): JellyfinStream {
@@ -1390,7 +1390,7 @@ function invalidEntry(mediaId: unknown, titles: unknown): boolean {
  *
  * An unaired entry is asked like any other, because a file can land before
  * AniList's premiere (Chitose 2nd Cour, 2026-10-10); its "no" carries
- * `notAired` so the pop-up can say why. That flag depends on what this caller
+ * `notAired` so the show pane can say why. That flag depends on what this caller
  * sent (`status`, `startDate`), so it is applied here on the way out
  * (`withAiring`) and never stored in the shared cache.
  */
@@ -1417,7 +1417,7 @@ async function lookUpAvailability(
 ): Promise<any> {
   // `fresh: true` means "re-resolve this; don't hand me a cached answer".
   //
-  // The pop-up sends it when a show reads as unavailable, so a just-downloaded
+  // Randomize's show pane sends it when a show reads as unavailable, so a just-downloaded
   // series appears without waiting out the 10-minute negative TTL. It used to
   // bypass *only* negatives, which matched that one caller but made the flag
   // mean something narrower than its name - and left no way to force a real
@@ -1427,8 +1427,8 @@ async function lookUpAvailability(
   // reading a recording rather than exercising the matcher. A mutation that
   // disabled the tier outright went unnoticed.
   //
-  // Widening it costs nothing in production: the only caller sends it for
-  // negatives, which behaved this way already.
+  // Randomize's show pane sends it one show at a time: re-checking a
+  // negative, healing an `ITEM_GONE`, and after a pick or unpick.
   const cached = availabilityCache.get(mediaId);
   if (cached && cached.expires > Date.now() && !fresh) {
     return cached.data;
@@ -1525,8 +1525,8 @@ async function lookUpAvailability(
       tmdbId: identity.tmdbKind === 'tv' ? identity.tmdbId : null,
       titles,
       // A resolver guess is positive-only: it may add a Watch button, never take
-      // one away. Only the community map and human-confirmed rows may end the
-      // lookup on a miss.
+      // one away. The map, any human-written row and a confirmed resolver row
+      // may end the lookup on a miss.
       idIsAuthoritative: idIsAuthoritative(identity),
     };
 
@@ -1588,10 +1588,10 @@ async function lookUpAvailability(
       // common case and easy to ignore on the dangerous one.
       titleTier: hit.tier,
       // An id match is normally exact - but a `remote` id is one the resolver
-      // *guessed* from a TMDB search, so it deserves the same warning a partial
-      // title match gets. Without this the UI would present a guess as fact,
-      // which is the opposite of what the confidence markers exist for. A row a
-      // human confirmed on /admin/matching is fact again.
+      // *guessed* from a skyhook or TMDB search, so it deserves the same
+      // warning a partial title match gets. Without this the UI would present
+      // a guess as fact, which is the opposite of what the confidence markers
+      // exist for. A row a human confirmed on /admin/matching is fact again.
       // Same rule as the film branch above: a date-verified resolver id is
       // not an "unconfirmed match", and /admin/matching agrees.
       unverified: hit.confidence === 'id' && isUnverifiedGuess(identity),
@@ -1705,7 +1705,7 @@ export function requestLibraryCheck(trigger: Trigger) {
  * Search the held library so a viewer can correct a wrong match.
  *
  * VIEWER-GATED on purpose - `requireAuth` and no `requireAdmin`, unlike every
- * other identity route. The pop-up is where a bad match is actually noticed;
+ * other identity route. Randomize's show pane is where a bad match is actually noticed;
  * /admin/matching is where it could be fixed, and nobody goes there. Reads only
  * the cached library and film index, so it costs no Jellyfin calls.
  */
@@ -1801,10 +1801,10 @@ router.post('/identity/unpick', jellyfinLimiter, requireAuth, async (req: AuthRe
  *    settled rows - only admin-gating did. Without this check a viewer could silently undo a
  *    deliberate Reject.
  *
- * Written as `manual` with a `viewer:` note rather than a new source value: a
- * novel source would need edits in seven places and would still render on the
- * admin page as a community-map id. The note is what /admin/matching shows, and
- * `confirmed: false` keeps the row in the review queue.
+ * Written as `manual` with a `viewer:` note rather than a new source value:
+ * `toIdentity` loads any source but `remote` as `manual`, and `matchGrade`
+ * already grades that note `viewerPick`. The note is what /admin/matching
+ * shows, and `confirmed: false` keeps the row in the review queue.
  */
 router.post('/identity/pick', jellyfinLimiter, requireAuth, async (req: AuthRequest, res) => {
   const mediaId = Number(req.body?.mediaId);
@@ -1903,7 +1903,7 @@ router.post('/availability', jellyfinLimiter, requireAuth, async (req, res) => {
  * every full page load because the browser-side cache doesn't outlive one. On a
  * cold backend those 50 also became 50 Jellyfin episode lookups.
  *
- * The single-entry route above stays: the pop-up's `fresh: true` re-check really
+ * The single-entry route above stays: the show pane's `fresh: true` re-check really
  * is one show at a time, and its 30 s refetch throttle assumes that.
  */
 const AVAILABILITY_BATCH_MAX = 100; // mirrors /api/translate/check-batch
@@ -2067,7 +2067,7 @@ router.get('/playback/:itemId', jellyfinLimiter, requireAuth, async (req, res) =
     //     numbers come from QUALITY_TIERS - yet this used to probe anyway and throw
     //     the answer away, once per quality switch;
     //   * they cannot change for a given file, so the answer is cached rather
-    //     than re-asked. Opening one pop-up makes two /playback calls (one to
+    //     than re-asked. Opening one show pane makes two /playback calls (one to
     //     learn the tracks, one for the chosen track), which was four upstream
     //     PlaybackInfo requests where two will do.
     const dimsKey = `${itemId}:${req.query.mediaSourceId ?? ''}`;
@@ -2413,7 +2413,8 @@ router.get('/subtitles', streamLimiter, async (req, res) => {
 /**
  * An embedded font. Off the playback path (Jellyfin burns subtitles in using
  * the episode's own fonts); kept because it is the only way to see what a
- * release ships, and test_player asserts nothing requests it during playback.
+ * release ships, and test_player's pre-warm step asserts the pane never
+ * requests it.
  */
 router.get('/attachments', streamLimiter, async (req, res) => {
   const parts = smallFileParts(req.query);

@@ -25,7 +25,7 @@ RUN npm run build
 # ---------- runtime layer ----------------------------------------------------
 FROM nginx:alpine
 
-# Custom Nginx config (includes SPA fallback & /api proxy in dev)
+# Custom Nginx config (SPA fallback and the /api proxy to the backend)
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 # Copy compiled assets

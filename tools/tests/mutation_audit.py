@@ -773,7 +773,7 @@ MUTATIONS: list[Mutation] = [
     Mutation(
         name="an old pip's unknown-option refusal is accepted as a failed update",
         path="backend/scripts/translate_stream.py",
-        # pip < 23 exits 2 on --break-system-packages. "Failing gracefully" here
+        # pip < 23.0.1 exits 2 on --break-system-packages. "Failing gracefully" here
         # means staying on the stale yt-dlp forever, which is the outage.
         find='        if r.returncode != 0 and "no such option" in (r.stderr or r.stdout).lower():',
         replace='        if r.returncode != 0 and "no such option" in "":  # mutation: never retries',
@@ -1903,12 +1903,16 @@ MUTATIONS: list[Mutation] = [
         # watched" fires wherever the keystroke came from - including a text
         # box the viewer is typing a search into. The player already guards
         # against this; pick mode reached the same trap from another direction,
-        # and it was found by using the feature, not by any test.
+        # and it was found by using the feature, not by any test. Enter on any
+        # focused text box is ALSO refused further down, so both guards come
+        # off together; either alone changes nothing a viewer can see.
         find="  if (pickOpen) {",
         replace="  if (false) { /* mutation: modal keys ignore pick mode */",
+        also=[("target?.closest?.('button, a, input, select, textarea, [role=\"button\"]')",
+               "target?.closest?.('button, a, select, textarea, [role=\"button\"]') /* mutation */")],
         flows=("viewer picks the right show",),
         test=T_UI,
-        expect="closed the picker",
+        expect="marked the show being corrected as watched",
         guards="typing a query and pressing Enter marks the very show being "
                "corrected as watched",
     ),
@@ -3381,8 +3385,9 @@ MUTATIONS: list[Mutation] = [
         name="changing a password leaves other sessions alive",
         path=BACKEND_MIDDLEWARE,
         # Tokens live 7 days in localStorage and there is no revocation list, so
-        # this comparison IS the logout. A missing `v` claim reads as 0 on
-        # purpose - the five scripts in tools/ sign bare `{ id }` tokens.
+        # this comparison IS the logout. A missing `v` claim skips it on
+        # purpose - scripts in tools/ sign bare `{ id }` tokens (grep `tools/`
+        # for `jwt.sign`).
         find="  if (payload.v !== undefined && payload.v !== user.tokenVersion) {",
         replace="  if (false) { /* mutation */",
         test=T_ACCTSEC,
@@ -3662,10 +3667,10 @@ MUTATIONS: list[Mutation] = [
         # The page loaded nothing from Sonarr, so a rejected TVDB id lived only
         # in a collapsed section of the other page. Pinned on the status check,
         # not the membership one: under this mutant the row falls back to the
-        # show's own identity status, and whether THAT is non-ok (so the row is
-        # still in Needs attention) depends on live data - it was on 2026-10-13
-        # and the row read WRONG REASON. Only the Sonarr report ever says
-        # "Sonarr rejected", so the status check holds whatever the data.
+        # show's own identity status, and whether THAT keeps it in Needs
+        # attention depends on live data. Only the Sonarr report ever says
+        # "Sonarr rejected", so the flow reads the status first, under
+        # Everything, where the row is listed whatever the data.
         find="          status: sonarrBy.get(s.id)?.status ?? i.status ?? { level: 'ok', code: 'matched', text: '' },",
         replace="          status: i.status ?? { level: 'ok', code: 'matched', text: '' }, /* mutation */",
         test=T_UI,
@@ -4450,7 +4455,7 @@ MUTATIONS: list[Mutation] = [
         name="the batch scripts' season list comes back empty",
         path="backend/scripts/translate_stream.py",
         find="            return data if isinstance(data, list) else []",
-        replace="            return [] /* mutation */",
+        replace="            return []  # mutation",
         test=T_SEASONSRC,
         expect="the same entries, in the same order",
         guards="the subtitle batches translate nothing, reporting an empty season",

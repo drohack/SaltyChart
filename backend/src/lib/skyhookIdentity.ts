@@ -155,13 +155,6 @@ export async function skyhookSearch(term: string): Promise<SkyhookSeries[]> {
 }
 
 /**
- * The search, telling "could not ask" (`null`) apart from "nothing found" (`[]`).
- *
- * The background TVDB pass needs the difference: a row it could not ask about
- * must keep its retry clock, or one skyhook outage silently pushes every row it
- * touched back by days.
- */
-/**
  * The status probe's search: how many series skyhook returns for `term`.
  * Paced like every call, but never cached, so a forced check really asks, and
  * never recorded, because the probe loop records the result once, with its
@@ -172,6 +165,13 @@ export async function skyhookProbeSearch(term: string): Promise<number> {
   return Array.isArray(data) ? data.length : 0;
 }
 
+/**
+ * The search, telling "could not ask" (`null`) apart from "nothing found" (`[]`).
+ *
+ * The background TVDB pass needs the difference: a row it could not ask about
+ * must keep its retry clock, or one skyhook outage silently pushes every row it
+ * touched back by days.
+ */
 export async function skyhookSearchOutcome(term: string): Promise<SkyhookSeries[] | null> {
   const key = term.trim().toLowerCase();
   const cached = fresh(_searchCache.get(key));
