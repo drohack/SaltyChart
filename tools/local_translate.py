@@ -131,15 +131,6 @@ RUN_STATS = {"attempted": 0, "errors": 0, "kinds": {}, "aborted": False,
 # Season filter
 # ---------------------------------------------------------------------------
 
-ELIGIBLE_FORMATS = {"TV", "TV_SHORT", "OVA", "ONA", "SPECIAL"}
-SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPINOFF"}
-
-
-def is_sequel(show: dict) -> bool:
-    edges = show.get("relations", {}).get("edges", [])
-    return any(e.get("relationType") in SEQUEL_RELATIONS for e in edges)
-
-
 def get_title(show: dict) -> str:
     t = show.get("title", {})
     return t.get("english") or t.get("romaji") or str(show.get("id", "?"))

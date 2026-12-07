@@ -85,7 +85,9 @@ OVERWRITABLE_IN = ", ".join("?" for _ in OVERWRITABLE)
 # ---------------------------------------------------------------------------
 
 ELIGIBLE_FORMATS = {"TV", "TV_SHORT", "OVA", "ONA", "SPECIAL"}
-SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPINOFF"}
+# AniList sends `SPIN_OFF`. `SPINOFF` is kept beside it so a spelling change
+# upstream cannot quietly let spin-offs through again (test_translate_filters.py).
+SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPIN_OFF", "SPINOFF"}
 
 
 def is_sequel(show: dict) -> bool:
@@ -125,32 +127,32 @@ def filter_eligible(anime_list: list) -> list:
 SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
 
 
-def next_season_info() -> tuple:
-    """Return (season, year) for the next upcoming season (matches the app's default view)."""
-    now = datetime.now()
-    month = now.month
+# Days before a season starts that the site switches to it. The same 50 as
+# LOOKAHEAD_DAYS (frontend/src/lib/seasons.ts) and BATCH_DAYS_BEFORE_SEASON
+# (backend/src/lib/batchSchedule.ts); test_season_lookahead.py holds this copy
+# to the site's table of dates.
+LOOKAHEAD_DAYS = 50
 
-    if month <= 3:
-        current = "WINTER"
-    elif month <= 6:
-        current = "SPRING"
-    elif month <= 9:
-        current = "SUMMER"
-    else:
-        current = "FALL"
 
-    idx = SEASONS.index(current)
+def displayed_season(now: "datetime | None" = None) -> tuple:
+    """(season, year) the site shows by default: the upcoming season once it is
+    within LOOKAHEAD_DAYS of starting, otherwise the current one. A run started
+    without --season covers this. The backend's Run now passes the same season
+    explicitly (`displayedSeason`), so this matters only for a run by hand."""
+    now = now or datetime.now()
+    idx = (now.month - 1) // 3
     next_idx = (idx + 1) % 4
-    next_season = SEASONS[next_idx]
     next_year = now.year + (1 if next_idx == 0 else 0)
-
-    return next_season, next_year
+    starts = datetime(next_year, next_idx * 3 + 1, 1)
+    if (starts - now).total_seconds() / 86400 <= LOOKAHEAD_DAYS:
+        return SEASONS[next_idx], next_year
+    return SEASONS[idx], now.year
 
 
 def get_seasons_to_process() -> list:
-    """[(season, year), ...] for prev, current-displayed, and next season -
-    rationale at local_translate.get_seasons_to_process."""
-    current, year = next_season_info()
+    """[(season, year), ...] for the season before the displayed one, the
+    displayed one, and the one after."""
+    current, year = displayed_season()
     idx = SEASONS.index(current)
 
     prev_idx = (idx - 1) % 4
@@ -306,7 +308,7 @@ def main():
     elif args.all_seasons:
         seasons_to_process = get_seasons_to_process()
     else:
-        seasons_to_process = [next_season_info()]
+        seasons_to_process = [displayed_season()]
 
     # Determine DB path
     db_path = args.db

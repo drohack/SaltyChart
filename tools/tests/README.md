@@ -52,7 +52,8 @@ start rather than pass vacuously against missing data.
 
 | File | What it covers | Needs | Duration |
 |---|---|---|---|
-| `test_season_lookahead.py` | 50-day next-season cutover logic (regression for "X days till" bug, and the 76->50 boundary move) - pure Python, 8 cases | nothing | <1s |
+| `test_season_lookahead.py` | 50-day next-season cutover logic (regression for "X days till" bug, and the 76->50 boundary move), and the server batch's `displayed_season` held to the same dates - pure Python | nothing | <1s |
+| `test_translate_filters.py` | the server batch skips spin-offs (AniList's `SPIN_OFF`) and keeps unrelated shows - real `SeasonCache` rows, offline; fails if the cache has no example | local DB | <1s |
 | `test_api_smoke.py` | 15 happy paths: health, auth, list CRUD (PUT/GET/watched/hidden/rank reorder), anime/AniList, anime cache latency, all 4 public-list endpoints, options round-trip, /api/users (Compare username picker), that un-watching clears `watchedRank` so a re-watch appends instead of reviving it, and that an unranked watched show sorts last on /api/public-list | backend running | ~15s |
 | `test_api_negative.py` | 12 error paths/auth gates: signup missing-fields/dup, password reset round-trip, missing/malformed JWT, a correctly signed JWT carrying no `id` (must 401 fast, not hang), bad season and bad `format` validation, a throw inside an async handler answered rather than hung, /public-list nonexistent user, /translate/check shape, /check-batch shape, admin endpoints reject 401/403 | backend running | ~5s |
 | `test_jellyfin.py` | 14 steps: `/api/jellyfin` auth + admin gates, `?token=` paths, availability shape incl. `matchedBy` and an id-tier liveness check, the stream proxy refusing every non-`/videos/` path, a manifest credential-leak assertion, a subtitle fetch, `Cache-Control` on subtitles/attachments, a well-formed WebVTT header, the config keep-on-empty round trip, the admin lookup (a name search offers id-bearing picks; a pasted `tvdb:<held id>` comes back named and cross-walked to TMDB), and the identity-override round trip (wrong id / rejection / unheld film all flip the verdict, Confirm keeps provenance, and the invalidation reaches the persisted blob), and a dead item id answering 404 `ITEM_GONE` plus the viewer library check being callable but throttled; live steps auto-skip when Jellyfin is unconfigured (set on /admin) | backend running | ~5s unconfigured, ~90s live |
@@ -136,7 +137,7 @@ anything it finds twice should graduate into this suite with a
 `mutation_audit.py` row. Read its *Traps* section before starting; several
 plausible-looking "bugs" there are measurement artifacts.
 
-The mutation audit itself is 335 rows (2026-12-07; the last full run measured
+The mutation audit itself is 343 rows (2026-12-07; the last full run measured
 335 rows in 84 min the same day), and a full run **prints its own wall clock** on the last line
 (`N rows, M min, measured <date>`) - quote that, never an estimate. It warms
 the season cache once at the start, so a full run has to fit inside the 6 h

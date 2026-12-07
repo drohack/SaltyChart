@@ -40,7 +40,7 @@ test('an unverified admin address never receives an alert', () => {
   assert.equal(ownerEmail(rows), 'ok@example.test');
 });
 
-test('alertAdmins sends one mail per verified admin through the injected mailer', async () => {
+test('alertAdmins sends one mail per recipient through the injected mailer', async () => {
   const mailer = captureMailer();
   const r = await alertAdmins('trailer downloads broken', 'body', {
     mailer,

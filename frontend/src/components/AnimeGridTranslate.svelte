@@ -1,6 +1,7 @@
 <script lang="ts">
 import { options } from '../stores/options';
 import { titleIn } from '../lib/titles';
+import { relationTags, isSequel, TAG_LABELS } from '../lib/relations';
 import { apiFetch, ApiError, QUICK } from '../lib/remote';
 import DOMPurify from 'dompurify';
 
@@ -100,35 +101,11 @@ import DOMPurify from 'dompurify';
     }
   }
 
-  // relation type -> label mapping
-  const TAG_LABELS: Record<string, string> = {
-    SEQUEL: 'Sequel',
-    PREQUEL: 'Prequel',
-    SIDE_STORY: 'Side-story',
-    SPINOFF: 'Spin-off',
-    ADULT: '18+'
-  };
-
-  function relationTags(rel: any): string[] {
-    if (!rel?.edges) return [];
-    const uniq: string[] = [];
-    for (const edge of rel.edges) {
-      const t = edge?.relationType;
-      if (t && TAG_LABELS[t] && !uniq.includes(t)) uniq.push(t);
-    }
-    return uniq;
-  }
-
   function displayTags(show: any): string[] {
     const tags = relationTags(show.relations);
     if (show.isAdult) tags.push('ADULT');
     return tags;
   }
-  // Helper to determine if a show has sequel/prequel relation
-  function isSequel(show: any): boolean {
-    return relationTags(show.relations).length > 0;
-  }
-
   /** `lang` is an argument so Svelte re-renders every title on a language switch. */
   function getDisplayTitle(show: any, lang: string): string {
     return titleIn(show.title, lang);

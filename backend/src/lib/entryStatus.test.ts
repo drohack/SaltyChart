@@ -155,6 +155,16 @@ test('watchable is exactly the Randomize rule', () => {
   assert.equal(watchable({ availability: { available: true, english: 'signsOnly' } }), false, 'signs-only is not watchable');
   assert.equal(watchable({ availability: { available: true, english: 'engAudio' } }), true, 'a dub is watchable');
   assert.equal(watchable({ availability: { available: true } }), true, 'a verdict without the english field keeps the show, as Randomize does');
+  assert.equal(watchable({ availability: { available: true, english: 'none', matchedBy: 'title', titleTier: 1 } }), null,
+    'a prefix title match may be the wrong series, so its English verdict is no answer - Randomize keeps it');
+  assert.equal(watchable({ availability: { available: true, english: 'none', matchedBy: 'title', titleTier: 0 } }), false,
+    'an exact title match is trusted like an id match');
+});
+
+test('a prefix title match is never red for English - Randomize does not hide it', () => {
+  const s = statusOf(facts(), sonarr({ availability: { available: true, english: 'none', matchedBy: 'title', titleTier: 1 } }));
+  const codes = [s.code, ...(s.also ?? []).map((x) => x.code)];
+  assert.ok(!codes.includes('noEnglish'), 'a prefix title match was marked noEnglish, but Hide Not English keeps it');
 });
 
 test('every code Randomize hides is broken, and every broken availability code is one Randomize hides', () => {

@@ -55,7 +55,7 @@ the list's width follows the window. Logged out there is no list, and the
 fixed cap stays. Flow 57 step 2.
 
 **Season toolbar** (`SeasonSelect.svelte`): search box (client-side substring match on titles and custom names),
-Hide 18+, Hide sequels, Hide in "My List".
+Hide 18+, Hide sequels (any sequel, prequel, side-story or spin-off link - `lib/relations.ts`), Hide in "My List".
 
 **Main Anime grid refinements**: an entry **not** yet in My List carries a
 `bg-accent/10` tint overlay plus `cursor-grab` and `draggable`, and an entry
@@ -235,9 +235,10 @@ next one is already at the top.
   request - an unaired show whose file landed early is judged like any other),
   or one whose episode has neither full English subtitles nor English audio - the
   verdict's `english` field is `none` or `signsOnly`, from the same backend
-  rules as /admin/sonarr's audit. A dub (`engAudio`), `unknown`, or
-  a held show whose verdict predates the field keeps the show (`isNotEnglish`;
-  flow 38 pins all eight kinds). The four buttons sit on two rows
+  rules as /admin/sonarr's audit. A dub (`engAudio`), `unknown`, a held show
+  whose verdict predates the field, or a prefix (tier 1) title match - which may
+  be the wrong series - keeps the show (`isNotEnglish`; flow 38 pins every
+  kind, and `watchable` in `lib/entryStatus.ts` follows the same rule). The four buttons sit on two rows
   (`data-hide-controls`) - on one line the library pair ran off the sidebar.
   Invariants, each with its story commented in
   `Randomize.svelte` / `stores/jellyfin.ts`:
@@ -788,7 +789,7 @@ sharing columns, then one table of trailers. What lives nowhere else:
   exist. It is deliberately not a tile for that reason.
 - **The page states the batch's eligibility rules rather than re-implementing
   them** (format in TV/TV_SHORT/OVA/ONA/SPECIAL so movies are out, not 18+, no
-  SEQUEL/PREQUEL/SIDE_STORY/SPINOFF edge, has a YouTube trailer - and the sequel
+  SEQUEL/PREQUEL/SIDE_STORY/SPIN_OFF edge, has a YouTube trailer - and the sequel
   test is the broad one, which also drops a first season that later spawned a
   sequel). It also says that **on-demand translation ignores all of it**, which
   is why the cache holds rows for movies and sequels the batch would never take.

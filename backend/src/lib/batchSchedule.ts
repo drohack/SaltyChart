@@ -59,6 +59,19 @@ export function getNextSeasonInfo(now: Date): NextSeason | null {
   return next.daysUntil <= BATCH_DAYS_BEFORE_SEASON ? next : null;
 }
 
+/**
+ * The season the site shows by default, which is what Run now covers when no
+ * season is chosen: the upcoming one once it is within
+ * `BATCH_DAYS_BEFORE_SEASON` days, otherwise the current one. The frontend's
+ * `computeInitialSeason` (`lib/seasons.ts`) is the same rule with the same 50.
+ */
+export function displayedSeason(now: Date): { season: string; year: number } {
+  const next = getNextSeasonInfo(now);
+  if (next) return { season: next.season, year: next.year };
+  const current = SEASON_STARTS[Math.floor(now.getMonth() / 3)];
+  return { season: current.season, year: now.getFullYear() };
+}
+
 export interface BatchWindow {
   /** When the next window opens. Today, if today's window has not closed yet. */
   at: Date;
@@ -114,11 +127,15 @@ export interface BatchScheduleDescription {
    * going to decline.
    */
   wouldFireAtNextWindow: boolean;
+  /** The season Run now covers when the admin has not picked one. */
+  runNowSeason: string;
+  runNowYear: number;
 }
 
 export function describeBatchSchedule(now: Date): BatchScheduleDescription {
   const next = upcomingSeason(now);
   const window = nextBatchWindow(now);
+  const runNow = displayedSeason(now);
   return {
     dayOfWeek: BATCH_DAY_OF_WEEK,
     hourStart: BATCH_SCHEDULER_HOUR_START,
@@ -130,5 +147,7 @@ export function describeBatchSchedule(now: Date): BatchScheduleDescription {
     nextWindowAt: window.at.toISOString(),
     inWindowNow: window.inWindowNow,
     wouldFireAtNextWindow: getNextSeasonInfo(window.at) !== null,
+    runNowSeason: runNow.season,
+    runNowYear: runNow.year,
   };
 }

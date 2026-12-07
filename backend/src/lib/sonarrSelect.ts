@@ -162,13 +162,10 @@ export function isWantedFormat(entry: SonarrCandidate): boolean {
 /**
  * Nothing aired before this: no `PREQUEL` and no `PARENT` relation edge.
  *
- * **Do not reuse the sequel predicates in `AnimeGridTranslate.svelte`,
- * `tools/local_translate.py` or `backend/scripts/batch_translate.py`.** All
- * three test "has ANY of SEQUEL/PREQUEL/SIDE_STORY", which hides a genuine
- * season 1 merely for *having* a sequel - the opposite of what is wanted here.
- * (They also list `SPINOFF`; AniList spells it `SPIN_OFF`, so that key is dead
- * and spin-offs are never tagged. A real bug, but fixing it would change what
- * the site's Hide-sequels toggle hides, so it is not this module's to fix.)
+ * **Do not reuse the sequel predicates in `frontend/src/lib/relations.ts` or
+ * `backend/scripts/batch_translate.py`.** Both test "has ANY of
+ * SEQUEL/PREQUEL/SIDE_STORY/SPIN_OFF", which hides a genuine season 1 merely
+ * for *having* a sequel - the opposite of what is wanted here.
  *
  * **Deliberate deviation from a documented measurement - flagged so nobody
  * "corrects" it.** `remoteIdentity.ts` records that an `isRelation` guard on

@@ -1,19 +1,21 @@
 /**
  * The first-run admin claim code.
  *
- * On a database with no admin at all, something has to decide who becomes one.
- * Today that is `ADMIN_USER_ID` defaulting to 1, which means **whoever signs up
- * first** - fine on a LAN, a land-grab on a public domain, and reachable for
- * real if the DB is ever restored empty.
+ * On a database with no admin at all, every boot first promotes the account
+ * whose id is `ADMIN_USER_ID` (default 1), if one exists (`ensureDatabaseSchema`
+ * in index.ts). Only when there is no such account does it print this code,
+ * which `/admin` asks for. Being able to read `docker logs saltychart-backend`
+ * proves you own the box, which is the right bar for claiming it.
  *
- * So: when no admin exists, the server prints a code at startup and `/admin`
- * asks for it. Being able to read `docker logs saltychart-backend` proves you
- * own the box, which is the right bar for claiming it.
+ * So the code decides the first admin only while that id is unused. On a fresh
+ * or empty-restored database, claim it before anyone signs up: whoever takes id
+ * 1 first is promoted at the next restart, code or no code.
  *
  * **In memory only, regenerated every boot.** Never written to the database, so
  * it cannot leak from a backup, and a restart invalidates any code someone
- * scrolled past. It also doubles as break-glass recovery: if every admin
- * account is somehow lost, restart the backend and claim it back.
+ * scrolled past. Break-glass recovery works the same way: with every admin
+ * gone, a restart promotes the `ADMIN_USER_ID` account if it still exists, and
+ * prints a code only if it does not.
  */
 
 import crypto from 'crypto';

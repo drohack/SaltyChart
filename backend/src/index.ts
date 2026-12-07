@@ -255,10 +255,9 @@ async function ensureDatabaseSchema() {
       if (promoted > 0) {
         console.log(`[DB] Bootstrapped admin onto user id ${ADMIN_USER_ID}`);
       } else {
-        // Nobody to promote - a genuinely fresh database. Print a claim code so
-        // the first admin is whoever can read this log, rather than whoever
-        // signs up first. On a public domain that difference is the whole
-        // point; see lib/setupCode.ts.
+        // Nobody holds ADMIN_USER_ID yet. Print a claim code so the first admin
+        // is whoever can read this log. It only wins if it is used before
+        // anyone signs up into that id - see lib/setupCode.ts.
         console.log(
           `[SETUP] No admin account exists yet. Open /admin, sign in, and enter ` +
             `this code to claim admin: ${ensureSetupCode()}`

@@ -321,7 +321,7 @@ measurement.** The root guide states why; the full argument is
     `{ level, code, text, also? }`, `wanted` / `wantedBy`, `listedBy`,
     `onMyList` (the requesting admin's own list), `attention` (wanted and broken
     or check), `watchable` (`false` = what Randomize's Hide Not English hides;
-    `null` = no definite answer) and `unaired` (an unaired show with no file is
+    `null` = no definite answer, which includes a prefix title match) and `unaired` (an unaired show with no file is
     hidden there but not red here - the page counts it apart from red). The
     AniList airing status field is `airing`, not `status`. Top level adds
     `attention` (open failures no row accounts for, `unattachedFailures`) and
@@ -1564,12 +1564,14 @@ whose inbox its owner has lost pins them to a coded path they can never finish,
 and clearing it hands them back the open one (an account with no email already
 resets itself).
 
-**First run.** On a database with no admin at all, `ensureDatabaseSchema()`
-prints a one-time code under `[SETUP]` and `/admin` shows a claim form
-(`lib/setupCode.ts`: in memory only, regenerated per boot, so it cannot leak
-from a backup). Before this, whoever signed up first became admin by the
-`ADMIN_USER_ID` default - a land-grab on a public domain, reachable for real if
-the DB is restored empty. It doubles as break-glass recovery.
+**First run.** On a database with no admin at all, every boot of
+`ensureDatabaseSchema()` first promotes the account with id `ADMIN_USER_ID`
+(default 1). Only when no such account exists does it print a one-time code
+under `[SETUP]`, and `/admin` shows a claim form (`lib/setupCode.ts`: in memory
+only, regenerated per boot, so it cannot leak from a backup). **Claim it before
+anyone signs up**: whoever takes id 1 first is promoted at the next restart,
+code or no code. The same order applies to break-glass recovery - with every
+admin gone, a restart promotes that id if it still exists.
 
 **Mail is `lib/mailer.ts`** - plain SMTP, transport injected so tests capture
 instead of send. Unset SMTP **does not fail startup** the way `JWT_SECRET` does;

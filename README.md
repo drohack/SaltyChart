@@ -104,16 +104,19 @@ mistake** - the container simply never sees it.
 - **A fresh or emptied database**: nobody is promoted. The backend prints a
   one-time code to its log under `[SETUP]`, and `/admin` shows a claim form
   instead of the usual tabs. Sign in, paste the code, and that account becomes
-  the first admin.
+  the first admin. **Claim it before anyone else signs up**: until an admin
+  exists, every restart promotes whichever account holds `ADMIN_USER_ID`
+  (default 1), so a stranger who signs up first would become admin at the next
+  restart.
 
   ```bash
   docker logs saltychart-backend | grep SETUP
   ```
 
   The code lives in memory only and changes on every restart, so it cannot leak
-  from a database backup. This exists because the first person to sign up used
-  to become admin by default, which on a public domain is a land-grab - and it
-  doubles as recovery if every admin account is ever lost.
+  from a database backup. If every admin account is ever lost, restart the
+  backend: it promotes the `ADMIN_USER_ID` account if that still exists, and
+  prints a new code if it does not.
 
 Afterwards, promoting and demoting is done on **Admin -> Users**. Promoting
 someone requires a verified email on their account, and the last admin can never
@@ -369,7 +372,9 @@ chronological order; all features listed are live.
   in the library (everything **Hide Not in Library** does - "in the library"
   means a video file is there, aired or not), plus ones whose
   episode has no English subtitles (or only a signs-and-songs track) and no
-  English audio. A show it cannot get an answer for is never hidden.
+  English audio. A show it cannot get an answer for is never hidden, and
+  neither is one matched only by the start of its title, which may be the
+  wrong series.
 - "Nicknames from" auto-checks users who have rankings for the current
   season/year (via `GET /api/list/users-with-ratings`), re-running whenever
   season or year changes.

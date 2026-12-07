@@ -2,7 +2,9 @@
 Pre-deploy unit test: 50-day season look-ahead logic.
 
 Re-implements the algorithm from frontend/src/lib/seasons.ts:computeInitialSeason
-in Python and asserts against a fixed table of dates. Catches regressions in
+in Python and asserts against a fixed table of dates, then holds the server
+batch's own copy (backend/scripts/batch_translate.py:displayed_season, the
+season a hand-run batch covers) to the same table. Catches regressions in
 the "X days until next season" rule (the original bug was using
 Mar/Jun/Sep/Dec instead of Apr/Jul/Oct/Jan, plus an off-by-one quarter shift).
 
@@ -11,10 +13,14 @@ This is pure Python - no backend, no browser. Runs in <1s.
 Usage:
   py -3.13 -u tools/tests/test_season_lookahead.py
 """
+import os
 import sys
 from datetime import datetime, date
 
-TOTAL = 8  # number of assertions; keep in step with CASES below
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "backend", "scripts"))
+import batch_translate  # noqa: E402
+
+TOTAL = 16  # CASES, checked against the mirror and against the batch script
 
 
 def current_season(d: datetime) -> str:
@@ -91,6 +97,16 @@ def main():
             print(f"[{i}/{TOTAL} season-lookahead] PASS - {date_str} -> {got_season} {got_year} ({why})", flush=True)
         else:
             print(f"[{i}/{TOTAL} season-lookahead] FAIL - {date_str} -> expected {exp_season} {exp_year}, got {got_season} {got_year}", flush=True)
+            failed += 1
+
+    for i, (d, exp_season, exp_year, why) in enumerate(CASES, len(CASES) + 1):
+        got_season, got_year = batch_translate.displayed_season(d)
+        date_str = d.strftime("%Y-%m-%d")
+        if (got_season, got_year) == (exp_season, exp_year):
+            print(f"[{i}/{TOTAL} season-lookahead] PASS - batch script: {date_str} -> {got_season} {got_year}", flush=True)
+        else:
+            print(f"[{i}/{TOTAL} season-lookahead] FAIL - batch script covers the wrong season: {date_str} -> "
+                  f"expected {exp_season} {exp_year}, got {got_season} {got_year}", flush=True)
             failed += 1
 
     if failed:

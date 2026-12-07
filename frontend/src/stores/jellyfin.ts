@@ -41,7 +41,8 @@ export interface MediaAvailability {
    * How the match was made. `id` is an AniList->TVDB->library id chain and is
    * exact; `title` is fuzzy string matching, which has produced a real false
    * positive (a 2026 entry matching a 2004 series of similar name). The UI
-   * marks `title` matches, and bulk actions refuse to act on them.
+   * marks `title` matches. Neither bulk hide acts on a prefix (tier 1) one:
+   * Hide Not in Library because it reads as held, Hide Not English by rule.
    */
   matchedBy?: 'id' | 'title';
   /**

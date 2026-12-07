@@ -154,6 +154,8 @@
         nextWindowAt: string;
         inWindowNow: boolean;
         wouldFireAtNextWindow: boolean;
+        runNowSeason: string;
+        runNowYear: number;
       };
       live: { running: boolean; season: string | null; year: number | null; startedAt: string | null; tail: string[] };
       lastRun: {
@@ -503,9 +505,9 @@
     batchError = '';
     try {
       const body: Record<string, unknown> = { dryRun: batchDryRun };
-      // Only pin a season when the admin has actually chosen one. With the
-      // scope on "default" the script covers the displayed season, which is
-      // what the schedule card above describes.
+      // Only pin a season when the admin has actually chosen one. Otherwise
+      // the backend covers the season the site shows, which the label beside
+      // the button names.
       if (scopeSeason) {
         body.season = scopeSeason;
         body.year = scopeYear;
@@ -738,11 +740,12 @@
                   bind:checked={batchDryRun} disabled={startingBatch || report.schedule.live.running} />
                 <span class="label-text text-sm">Dry run</span>
               </label>
-              <span class="text-xs opacity-70">
+              <span class="text-xs opacity-70" data-batch-covers>
                 {#if scopeSeason}
                   covers {scopeSeason} {scopeYear}
                 {:else}
-                  covers the displayed season
+                  covers {report.schedule.wednesday.runNowSeason}
+                  {report.schedule.wednesday.runNowYear}, the season the site shows
                 {/if}
                 - no time cutoff when started by hand
               </span>
@@ -848,7 +851,7 @@
           <ul class="list-disc pl-5 space-y-1">
             <li>Format is <code>TV</code>, <code>TV_SHORT</code>, <code>OVA</code>, <code>ONA</code> or <code>SPECIAL</code> - <strong>movies and music videos are excluded</strong></li>
             <li>Not 18+</li>
-            <li>No <code>SEQUEL</code>, <code>PREQUEL</code>, <code>SIDE_STORY</code> or <code>SPINOFF</code> relation - note this also drops a genuine first season that later spawned a sequel</li>
+            <li>No <code>SEQUEL</code>, <code>PREQUEL</code>, <code>SIDE_STORY</code> or <code>SPIN_OFF</code> relation - note this also drops a genuine first season that later spawned a sequel</li>
             <li>Has a YouTube trailer</li>
           </ul>
           <p class="pt-1">

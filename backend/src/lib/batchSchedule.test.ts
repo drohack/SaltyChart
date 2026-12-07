@@ -4,6 +4,7 @@ import {
   getNextSeasonInfo,
   nextBatchWindow,
   describeBatchSchedule,
+  displayedSeason,
   BATCH_DAY_OF_WEEK,
   BATCH_SCHEDULER_HOUR_START,
   BATCH_DAYS_BEFORE_SEASON,
@@ -81,4 +82,21 @@ test('the next season is named even when no season is within the threshold', () 
   const d = describeBatchSchedule(new Date(2026, 6, 5, 12, 0));
   assert.equal(d.nextSeason, 'FALL', 'FALL is named despite being out of range');
   assert.equal(d.daysUntilNextSeason, 88, 'Oct 1 is 88 days from 5 Jul');
+});
+
+test('Run now covers the season the site shows: the current one until 50 days out', () => {
+  // 15 Oct 2026: WINTER is 78 days away, so the site still shows FALL.
+  assert.deepEqual(displayedSeason(new Date(2026, 9, 15, 12, 0)), { season: 'FALL', year: 2026 },
+    'mid-October Run now picked a season the site does not show yet');
+  // 11 Nov 2026: Jan 1 is 51 days away - still FALL.
+  assert.deepEqual(displayedSeason(new Date(2026, 10, 11, 12, 0)), { season: 'FALL', year: 2026 },
+    'the day before the 50-day mark must still be the current season');
+  // 12 Nov 2026: Jan 1 is 50 days away - the site switches to WINTER 2027.
+  assert.deepEqual(displayedSeason(new Date(2026, 10, 12, 12, 0)), { season: 'WINTER', year: 2027 },
+    'inside 50 days Run now must cover the upcoming season, across the year');
+});
+
+test('the description names the season Run now will cover', () => {
+  const d = describeBatchSchedule(new Date(2026, 9, 15, 12, 0));
+  assert.equal(`${d.runNowSeason} ${d.runNowYear}`, 'FALL 2026', 'the page cannot say which season Run now covers');
 });

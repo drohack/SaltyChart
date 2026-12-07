@@ -266,11 +266,14 @@ let hideWriteError = '';
    * not), and for a held show whose episode is explicitly `none` or
    * `signsOnly`. No for `unknown`, a dub (`engAudio`), and a held show whose
    * verdict has no `english` field yet - those are "don't know" or "fine".
+   * No for a prefix title match either: it may be the wrong series, so its
+   * subtitle verdict may describe someone else's episode.
    * `watchable` in backend/src/lib/entryStatus.ts is this rule for /admin/sonarr.
    */
   function isNotEnglish(info: MediaAvailability | undefined): boolean {
     if (!info || info.unknown) return false;
     if (info.available === false) return true;
+    if (info.matchedBy === 'title' && info.titleTier !== 0) return false;
     return info.english === 'none' || info.english === 'signsOnly';
   }
 

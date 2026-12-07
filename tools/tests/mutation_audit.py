@@ -174,6 +174,8 @@ T_STATUS = PY + [str(TESTS / "test_status_page.py")]
 T_LOCALRUN = PY + [str(TESTS / "test_local_run_report.py")]
 T_SONARR = PY + [str(TESTS / "test_sonarr.py")]
 T_SEASONSRC = PY + [str(TESTS / "test_season_source.py")]
+T_LOOKAHEAD = PY + [str(TESTS / "test_season_lookahead.py")]
+T_FILTERS = PY + [str(TESTS / "test_translate_filters.py")]
 
 MUTATIONS: list[Mutation] = [
     Mutation(
@@ -3716,11 +3718,11 @@ MUTATIONS: list[Mutation] = [
         name="a signs-only first episode counts as English",
         path=BACKEND_ENTRY_STATUS,
         # Randomize hides signsOnly; the page must call it red too.
-        find="    } else if (av.english && MISSING_STATES.has(av.english as SubState)) {",
+        find="    } else if (av.english && MISSING_STATES.has(av.english as SubState) && !uncertainTitleMatch(av)) {",
         # Written as a list lookup so the mutant still type-checks: a bare
         # `=== 'none'` narrows the type and the later `=== 'signsOnly'` becomes
         # TS2367, which fails the compile instead of the test.
-        replace="    } else if (['none'].includes(av.english ?? '')) { /* mutation */",
+        replace="    } else if (['none'].includes(av.english ?? '') && !uncertainTitleMatch(av)) { /* mutation */",
         test=T_UNIT,
         expect="signs-only is not English dialogue",
         guards="a show with only a signs track reads as watchable here while "
@@ -4559,6 +4561,82 @@ MUTATIONS: list[Mutation] = [
         expect="fetched without the playback account",
         guards="films Jellyfin lists as collection folders go missing from the index",
     ),
+    Mutation(
+        name="Run now covers the next calendar season, not the one the site shows",
+        path="backend/src/lib/batchSchedule.ts",
+        find="  const next = getNextSeasonInfo(now);",
+        replace="  const next = upcomingSeason(now); /* mutation: always the next calendar season */",
+        test=T_UNIT,
+        expect="mid-October Run now picked a season the site does not show yet",
+        guards="from mid-October a hand-started batch translates winter while the site shows fall",
+    ),
+    Mutation(
+        name="Run now leaves the season to the script again",
+        path="backend/src/routes/translate.ts",
+        # The mutant passes a season the backend rejects (400 from /api/anime,
+        # before any AniList call), on a dry run: nothing leaves the process.
+        find="    : displayedSeason(new Date());",
+        replace="    : { season: 'auto', year: 0 }; /* mutation */",
+        test=T_UI,
+        flows=("subtitle batch button",),
+        expect="Run now started",
+        guards="the page names a season the run does not cover",
+    ),
+    Mutation(
+        name="a hand-run batch covers the next calendar season",
+        path="backend/scripts/batch_translate.py",
+        find="    if (starts - now).total_seconds() / 86400 <= LOOKAHEAD_DAYS:",
+        replace="    if True:  # mutation: always the next calendar season",
+        test=T_LOOKAHEAD,
+        expect="batch script covers the wrong season",
+        guards="a batch started without --season translates a season the site does not show",
+    ),
+    Mutation(
+        name="the batch lets spin-offs through again",
+        path="backend/scripts/batch_translate.py",
+        find='SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPIN_OFF", "SPINOFF"}',
+        replace='SEQUEL_RELATIONS = {"SEQUEL", "PREQUEL", "SIDE_STORY", "SPINOFF"}  # mutation',
+        test=T_FILTERS,
+        expect="a spin-off was translated as a standalone show",
+        guards="the batch spends downloads on spin-offs /admin/subtitles says it skips",
+    ),
+    Mutation(
+        name="Hide Not English acts on a prefix title match",
+        path="frontend/src/pages/Randomize.svelte",
+        find="    if (info.matchedBy === 'title' && info.titleTier !== 0) return false;",
+        replace="    /* mutation: prefix title matches are trusted */",
+        test=T_UI,
+        flows=("hide not english",),
+        expect="Hide Not English hid an unconfirmed title match",
+        guards="a show is hidden on the subtitle verdict of what may be a different series",
+    ),
+    Mutation(
+        name="/admin/sonarr counts a prefix title match as not watchable",
+        path="backend/src/lib/entryStatus.ts",
+        find="  if (uncertainTitleMatch(av)) return null;",
+        replace="  /* mutation: prefix title matches are trusted */",
+        test=T_UNIT,
+        expect="a prefix title match may be the wrong series",
+        guards="the admin count of what Randomize hides stops matching what it hides",
+    ),
+    Mutation(
+        name="/admin/sonarr marks a prefix title match red for English",
+        path="backend/src/lib/entryStatus.ts",
+        find="MISSING_STATES.has(av.english as SubState) && !uncertainTitleMatch(av)) {",
+        replace="MISSING_STATES.has(av.english as SubState)) { /* mutation */",
+        test=T_UNIT,
+        expect="a prefix title match was marked noEnglish",
+        guards="a row reads red although Randomize keeps the show",
+    ),
+    Mutation(
+        name="Home stops recognising AniList's spin-off spelling",
+        path="frontend/src/lib/relations.ts",
+        find="  SPIN_OFF: 'Spin-off',",
+        replace="  /* mutation: SPIN_OFF unrecognised */",
+        test=T_FE_UNIT,
+        expect="AniList sends SPIN_OFF and the grid did not recognise it",
+        guards="spin-offs lose their badge and Hide sequels keeps them",
+    ),
 ]
 
 
@@ -4725,7 +4803,7 @@ def wait_for_backend(timeout: float = 90.0) -> None:
 #: Tests that read the mutated file off disk and compile it themselves, never
 #: talking to :3000. `npm run test:unit` is node --test over the .test.ts files;
 #: the replay is pure and makes zero HTTP calls (asserted: no requests import).
-OFFLINE_TESTS = (T_UNIT, T_FE_UNIT, T_REPLAY, T_YTGUARD, T_VERDICT)
+OFFLINE_TESTS = (T_UNIT, T_FE_UNIT, T_REPLAY, T_YTGUARD, T_VERDICT, T_LOOKAHEAD, T_FILTERS)
 
 
 def _is_offline(m: Mutation) -> bool:

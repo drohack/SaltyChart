@@ -14,7 +14,7 @@ import { readCachedSeason } from '../lib/seasonCache';
 import { requireAuth, requireAdmin, AuthRequest } from '../middleware/auth';
 import { isValidSeason, isValidYear, seasonOverride, type Season } from '../lib/validateSeason';
 import { seasonsForSonarr, type SeasonRef } from '../lib/sonarrSelect';
-import { describeBatchSchedule } from '../lib/batchSchedule';
+import { describeBatchSchedule, displayedSeason } from '../lib/batchSchedule';
 import {
   buildSubtitleReport,
   hasSegments,
@@ -819,7 +819,8 @@ function getBatchScriptPath(): string {
 /**
  * POST /batch
  * Trigger batch pre-translation for a season. Admin only (`requireAdmin`).
- * Body: { season?: string, year?: number, dryRun?: boolean }
+ * Body: { season?: string, year?: number, dryRun?: boolean }. Without both
+ * season and year it covers `displayedSeason`, the season the site shows.
  */
 router.post('/batch', express.json(), requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
   if (batchProcess && batchStatus.running) {
@@ -827,13 +828,17 @@ router.post('/batch', express.json(), requireAuth, requireAdmin, async (req: Aut
   }
 
   const { season, year, dryRun } = req.body || {};
-  const args: string[] = [];
-  if (season) args.push('--season', String(season).toUpperCase());
-  if (year) args.push('--year', String(year));
+  // With no season chosen, cover the one the site shows - named here rather
+  // than left to the script, so the page, the status and the stored run all
+  // say which season ran.
+  const target = season && year
+    ? { season: String(season).toUpperCase(), year: Number(year) }
+    : displayedSeason(new Date());
+  const args: string[] = ['--season', target.season, '--year', String(target.year)];
   if (dryRun) args.push('--dry-run');
   args.push('--cutoff', '23'); // no cutoff when triggered manually (effectively)
 
-  startBatch(args, { season: season || undefined, year: year || undefined, trigger: 'manual', dryRun: !!dryRun });
+  startBatch(args, { season: target.season, year: target.year, trigger: 'manual', dryRun: !!dryRun });
 
   return res.json({ ok: true, message: 'Batch started', status: batchStatus });
 });

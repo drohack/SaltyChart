@@ -239,6 +239,17 @@ export interface Availability {
   seasonNumber?: number | null;
   episodeNumber?: number | null;
   matchedBy?: string | null;
+  titleTier?: number | null;
+}
+
+/**
+ * A prefix (tier 1) title match may be the wrong series, so its English verdict
+ * may describe someone else's episode. Randomize's Hide Not English keeps it
+ * (`isNotEnglish`), so neither `watchable` nor the red `noEnglish` finding
+ * counts it; the identity finding already marks it title-only.
+ */
+function uncertainTitleMatch(av: Availability): boolean {
+  return av.matchedBy === 'title' && av.titleTier !== 0;
 }
 
 export interface SonarrFacts {
@@ -356,7 +367,7 @@ export function sonarrFindings(f: SonarrFacts, identity: Finding): Finding[] {
           });
         }
       }
-    } else if (av.english && MISSING_STATES.has(av.english as SubState)) {
+    } else if (av.english && MISSING_STATES.has(av.english as SubState) && !uncertainTitleMatch(av)) {
       const ep = av.seasonNumber != null && av.episodeNumber != null ? `S${av.seasonNumber}E${av.episodeNumber}` : 'The first episode';
       out.push({
         level: 'broken', code: 'noEnglish',
@@ -374,7 +385,8 @@ export function sonarrFindings(f: SonarrFacts, identity: Finding): Finding[] {
  * Not English hides (`isNotEnglish` in Randomize.svelte): a show the library
  * definitely lacks - aired or not, the question is whether the file is here -
  * or one whose episode is `none` / `signsOnly`. `null` is "no definite answer"
- * - the library could not be asked - which Randomize also refuses to act on.
+ * - the library could not be asked, or a prefix title match whose English
+ * verdict may be another series' - which Randomize also refuses to act on.
  *
  * An unaired show the library lacks is `false` but keeps its countdown status
  * rather than turning red: nothing is wrong with it, it is just not out. The
@@ -385,6 +397,7 @@ export function watchable(f: Pick<SonarrFacts, 'availability'>): boolean | null 
   const av = f.availability;
   if (!av || av.unknown) return null;
   if (!av.available) return false;
+  if (uncertainTitleMatch(av)) return null;
   return !(av.english && MISSING_STATES.has(av.english as SubState));
 }
 

@@ -158,6 +158,7 @@ def main():
         ("backend tsc",      ["npx", "tsc", "--noEmit"],     REPO / "backend",  60),
         ("frontend build",   ["npm", "run", "build"],         REPO / "frontend", 60),
         ("season lookahead", ["py", "-3.13", "-u", str(TESTS / "test_season_lookahead.py")], None, 10),
+        ("batch filter",     ["py", "-3.13", "-u", str(TESTS / "test_translate_filters.py")], None, 20),
         ("API smoke",        ["py", "-3.13", "-u", str(TESTS / "test_api_smoke.py"),
                               "--backend", args.backend],     None, 60),
         ("API negative",     ["py", "-3.13", "-u", str(TESTS / "test_api_negative.py"),

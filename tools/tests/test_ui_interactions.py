@@ -4498,6 +4498,20 @@ def wait_for_batch_exit(backend: str, ah: dict, since: float, budget_s: int = 18
              f"alerts are being restored anyway, so its exit may mail the owner")
 
 
+def _site_default_season(now: datetime) -> tuple[str, int]:
+    """The season the site opens on: the upcoming one from 50 days before it
+    starts, else the current one. An oracle written apart from the code under
+    test (`displayedSeason` in batchSchedule.ts, `computeInitialSeason` in
+    seasons.ts), so a shared mistake cannot pass itself."""
+    seasons = ["WINTER", "SPRING", "SUMMER", "FALL"]
+    idx = (now.month - 1) // 3
+    nxt, year = (idx + 1) % 4, now.year + (1 if idx == 3 else 0)
+    starts = datetime(year, nxt * 3 + 1, 1)
+    if (starts - now).total_seconds() / 86400 <= 50:
+        return seasons[nxt], year
+    return seasons[idx], now.year
+
+
 def test_subtitle_batch_button(page, backend: str, frontend: str):
     """/admin/subtitles can actually START a batch.
 
@@ -4517,14 +4531,14 @@ def test_subtitle_batch_button(page, backend: str, frontend: str):
     on and its failure was mailed to the owner. The batch's alert is sent when
     its exit is persisted, so the wait is for that record, not for `running`.
     """
-    step(29, "step 1/5: minting an admin token")
+    step(29, "step 1/6: minting an admin token")
     tok = admin_token()
     if not tok:
         step(29, "SKIP - could not sign an admin token (node or backend/.env missing)")
         return
     ah = {"Authorization": f"Bearer {tok}"}
 
-    step(29, "step 2/5: silencing alerts so this run cannot mail a human")
+    step(29, "step 2/6: silencing alerts so this run cannot mail a human")
     saved = requests.get(f"{backend}/api/status/report", headers=ah, timeout=20)
     saved_settings = saved.json().get("settings") if saved.status_code == 200 else None
     requests.put(f"{backend}/api/status/alerts", headers=ah, timeout=20,
@@ -4536,7 +4550,7 @@ def test_subtitle_batch_button(page, backend: str, frontend: str):
         page.goto(f"{frontend}/admin/subtitles")
         page.wait_for_selector("[data-batch-controls]", timeout=40_000)
 
-        step(29, "step 3/5: the control is present, enabled and honest about the model")
+        step(29, "step 3/6: the control is present, enabled and honest about the model")
         btn = page.locator("[data-run-batch]")
         assert btn.count(), (
             "no Run-now control on /admin/subtitles - the batch endpoint is "
@@ -4548,8 +4562,13 @@ def test_subtitle_batch_button(page, backend: str, frontend: str):
             f"the button must say which model it runs (got {label!r}) - a run that "
             "quietly produced a lower rank than the Sunday job is the confusion "
             "the modelName ladder exists to prevent")
+        want_season, want_year = _site_default_season(datetime.now())
+        covers = (page.locator("[data-batch-covers]").first.text_content() or "").strip()             if page.locator("[data-batch-covers]").count() else ""
+        assert f"{want_season} {want_year}" in covers, (
+            f"Run now does not say which season it covers (got {covers!r}, the site "
+            f"shows {want_season} {want_year})")
 
-        step(29, "step 4/5: clicking it reaches the endpoint")
+        step(29, "step 4/6: clicking it reaches the endpoint")
         posts: list[str] = []
         page.on("request", lambda r: posts.append(r.method)
                 if "translate/batch" in r.url and r.method == "POST" else None)
@@ -4561,7 +4580,13 @@ def test_subtitle_batch_button(page, backend: str, frontend: str):
         err = page.locator("[data-batch-error]")
         assert not err.count(), f"the batch could not be started: {err.first.text_content()!r}"
 
-        step(29, "step 5/5: and the button reflects the run rather than firing blind")
+        step(29, "step 5/6: the run covers the season the site shows")
+        st = requests.get(f"{backend}/api/translate/batch/status", headers=ah, timeout=20).json()
+        assert (st.get("season"), st.get("year")) == (want_season, want_year), (
+            f"Run now started {st.get('season')} {st.get('year')}, not the season the "
+            f"site shows ({want_season} {want_year})")
+
+        step(29, "step 6/6: and the button reflects the run rather than firing blind")
         # The fire-and-forget failure this page's siblings already taught us:
         # a control that changes nothing on screen is indistinguishable from a
         # dead one. Disabled-or-running is the visible consequence.
@@ -4809,6 +4834,11 @@ ENGLISH_VERDICTS = [
     ({"available": False}, True),                     # not in the library - can't watch it at all
     ({"available": False, "unknown": True}, False),    # couldn't ask
     ({"available": False, "notAired": True}, True),    # no episode yet - nothing to watch
+    # A prefix title match may be the wrong series, so its subtitle verdict may
+    # describe someone else's episode: keep it. An exact title (tier 0) is
+    # treated as confirmed everywhere else, so it hides like an id match.
+    ({"available": True, "english": "none", "matchedBy": "title", "titleTier": 1}, False),
+    ({"available": True, "english": "none", "matchedBy": "title", "titleTier": 0}, True),
 ]
 
 
@@ -4816,18 +4846,19 @@ def test_hide_not_english(page, backend: str, frontend: str, token: str):
     """Hide Not English hides exactly the shows nobody can watch in English here.
 
     Every verdict kind is stubbed so the rule is pinned in both directions: the
-    four that must hide (no English subtitles or audio, only a signs track, not
-    in the library at all, or not aired yet) and four that must not - a dub, full
-    subtitles, an answer missing the field, and `unknown`, the "never act on
-    couldn't-ask" rule every bulk hide here obeys.
+    ones that must hide (no English subtitles or audio, only a signs track, not
+    in the library at all, not aired yet, an exact-title match without English)
+    and the ones that must not - a dub, full subtitles, an answer missing the
+    field, `unknown` (the "never act on couldn't-ask" rule every bulk hide here
+    obeys), and a prefix title match, which may be the wrong series.
 
     The `notAired` verdict is what the server sends for an unaired show it does
     not hold; flow 16 covers the real path on a real unaired season.
     """
-    step(38, "step 1/3: seeding eight shows, one per verdict kind")
+    step(38, f"step 1/3: seeding {len(ENGLISH_VERDICTS)} shows, one per verdict kind")
     ids = season_ids(backend, len(ENGLISH_VERDICTS))
     seed_list(backend, token, ids)
-    verdicts = {m: dict(v, matchedBy="id", itemId=f"item{m}", mediaSourceId=f"item{m}")
+    verdicts = {m: {"matchedBy": "id", **v, "itemId": f"item{m}", "mediaSourceId": f"item{m}"}
                 for m, (v, _) in zip(ids, ENGLISH_VERDICTS)}
     want_hidden = {m for m, (_, hide) in zip(ids, ENGLISH_VERDICTS) if hide}
 
@@ -4864,6 +4895,10 @@ def test_hide_not_english(page, backend: str, frontend: str, token: str):
                             headers={"Authorization": f"Bearer {token}"},
                             params={"season": SEEDED_SEASON, "year": SEEDED_YEAR}).json()
         hidden = {r["mediaId"] for r in rows if r.get("hidden")}
+        guessed = [m for m in hidden if verdicts[m].get("titleTier") == 1]
+        assert not guessed, (
+            "Hide Not English hid an unconfirmed title match - the subtitle verdict "
+            "may belong to a different series, and the pane says it might be the wrong show")
         wrongly = hidden - want_hidden
         assert not wrongly, (
             f"Hide Not English hid {len(wrongly)} show(s) it must keep: "
@@ -4873,7 +4908,8 @@ def test_hide_not_english(page, backend: str, frontend: str, token: str):
         counts = page.inner_text("[data-unwatched-counts]")
         expect = f"{len(ids) - len(want_hidden)} shown, {len(want_hidden)} hidden"
         assert counts == expect, f"the counts read {counts!r} after hiding, expected {expect!r}"
-        step(38, f"PASS - hid {len(want_hidden)} of {len(ids)} (none, signsOnly, not in library, not aired); "
+        step(38, f"PASS - hid {len(want_hidden)} of {len(ids)} (none, signsOnly, not in library, not aired, "
+                 f"exact title); kept the prefix title match; "
                  f"counts {counts!r}")
     finally:
         page.unroute(AVAILABILITY_ROUTE)
