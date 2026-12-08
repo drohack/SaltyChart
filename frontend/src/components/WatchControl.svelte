@@ -33,13 +33,25 @@
     </button>
   {/if}
 {:else if mediaConfigured && watchInfo?.unknown}
-  <span class="opacity-80">Couldn't reach the media server - try again shortly</span>
+  <span class="status" data-watch-status>Couldn't reach the media server - try again shortly</span>
 {:else if mediaConfigured && watchInfo?.notAired}
-  <span class="opacity-80" data-not-aired>Not aired yet</span>
+  <span class="status" data-watch-status data-not-aired>Not aired yet</span>
 {:else if mediaConfigured && watchInfo && !watchInfo.available}
-  <span class="opacity-80">Not in library{watchInfo.libraryTitle ? ` (found "${watchInfo.libraryTitle}" but not this season)` : ''}</span>
+  <span class="status" data-watch-status>Not in library{watchInfo.libraryTitle ? ` (found "${watchInfo.libraryTitle}" but not this season)` : ''}</span>
 {:else if mediaConfigured}
   <span class="loading loading-spinner loading-md"></span>
 {:else}
-  <span class="opacity-70">No media server set up</span>
+  <span class="status" data-watch-status>No media server set up</span>
 {/if}
+
+<style>
+  /* Why there is nothing to watch sits on the blurred poster, which can be any
+     colour - a light one washed plain white text out. A dark pill reads on all. */
+  .status {
+    background: rgb(0 0 0 / 0.72);
+    border-radius: 9999px;
+    padding: 0.35rem 0.9rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+</style>

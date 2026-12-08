@@ -1,5 +1,5 @@
 """
-Pre-deploy smoke test: frontend UI interactions - 61 flows.
+Pre-deploy smoke test: frontend UI interactions - 63 flows.
 
 Beyond `test_frontend_smoke.py` (which only checks pages render), this tests
 that clicking buttons triggers the right behavior - and that every failure
@@ -217,6 +217,15 @@ place while the grid stays the page you return to:
   with the name selected to type over, the trailer waiting and its arrows on;
   a card's cover opens it on the name box too; while another
   show is being placed nothing moves; Remove from My List is in the pop-up.
+- a watched show opened on Randomize (62): a double-click in the Watched rail
+  or the expanded ranking opens the pane with that show being placed - its
+  arrows, "Ranked #n", Mark as Unwatched - even while another is placed, and
+  the double-click's first click moves nothing; Mark as Unwatched ends it.
+- click to rank (63): with an unwatched show open, a click on a Watched row
+  ranks it above that row and places it, saved in that order; a
+  double-click on a row opens that show and ranks nothing; the ranked show
+  and a click while placing both show within 150 ms, not after the
+  double-click time.
 
 Seeds from live season data - the old hardcoded mediaIds aged out of the
 season entirely, so every seeded list joined against zero shows and the
@@ -242,7 +251,7 @@ from pathlib import Path
 import requests
 from playwright.sync_api import TimeoutError as PWTimeout, sync_playwright
 
-TOTAL = 61
+TOTAL = 63
 # `stores/season.ts` restores the last selection from this key (1h TTL). The
 # pages open on the *look-ahead* season otherwise, which is not the one these
 # tests seed - and a list whose ids aren't in the displayed season renders
@@ -4415,7 +4424,168 @@ def test_rank_it_keeps_a_move(page, backend: str, frontend: str, token: str):
     step(61, f"PASS - {screen} saved as shown, ranks {ranks}")
 
 
+def test_watched_show_opens_placed(page, backend: str, frontend: str, token: str):
+    """A watched show opened from the Watched list is placed, as one just ranked is.
+
+    Home's rule, on Randomize: however a show in your ranking is opened, it is
+    the show being placed - highlighted, with its arrows, "Ranked #n" in the
+    pane. A double-click on the rail used to open a pane with only Mark as
+    Unwatched, and did nothing at all while another show was being placed. A
+    double-click's first click must not move the placed show either: that
+    click is a pick while placing, so a pick waits out the double-click time.
+    """
+    step(62, "step 1/5: three watched shows, Randomize at 1600x950")
+    ids = season_ids(backend, 5)
+    seed_list(backend, token, ids)
+    unhide(backend, token, ids)
+    mark_watched(backend, token, ids[:3])
+    page.route("**/jellyfin/stream/**", lambda r: r.abort())
+    try:
+        open_random(page, frontend, token, {"width": 1600, "height": 950})
+        page.evaluate("() => localStorage.setItem('randomizeRankView', 'list')")
+        page.wait_for_selector("[data-rank-row]", timeout=30_000)
+        before = row_order(page, "[data-rank-row]")
+        assert len(before) == 3, f"expected 3 watched rows, saw {before}"
+        placing = lambda: page.evaluate(
+            "() => document.querySelector('[data-rank-row][data-placing]')?.dataset.rankRow ?? null")
+
+        step(62, "step 2/5: double-click a rail row - the pane opens with that show being placed")
+        human_dblclick(page, f'[data-rank-row="{before[1]}"]')
+        page.wait_for_selector("[data-inline-card]", timeout=15_000)
+        page.wait_for_timeout(800)
+        assert placing() == str(before[1]), (
+            f"a watched show opened from the rail is not being placed (placing row {placing()})")
+        assert page.locator(f'[data-rank-row="{before[1]}"] [data-rank-up]').count() == 1, \
+            "the opened show's rail row has no placing arrows"
+        assert page.locator("[data-inline-card] [data-ranked-label]").count() == 1, \
+            "the pane does not say Ranked #n for a watched show opened from the rail"
+        assert page.locator("[data-inline-card] [data-pane-unwatch]").count() == 1, \
+            "the pane lost Mark as Unwatched while the show is being placed"
+
+        # Aimed at the row ABOVE the placed show: its first click really moves
+        # the placed show (in front of the row just below would change nothing),
+        # so "nothing moved" means the double-click put it back.
+        step(62, "step 3/5: double-click another row while placing - it opens, nothing moves")
+        human_dblclick(page, f'[data-rank-row="{before[0]}"]')
+        page.wait_for_timeout(1200)
+        assert placing() == str(before[0]), (
+            f"a double-click while placing did not open the other show (placing row {placing()})")
+        assert row_order(page, "[data-rank-row]") == before, (
+            f"the double-click moved the placed show: {row_order(page, '[data-rank-row]')} vs {before}")
+
+        step(62, "step 4/5: the same from the expanded ranking")
+        page.click("[data-rank-expand]")
+        page.wait_for_selector("[data-rank-board-row]", timeout=10_000)
+        human_dblclick(page, f'[data-rank-board-row="{before[2]}"]')
+        page.wait_for_timeout(1200)
+        assert page.locator("[data-rank-board-row]").count() == 0, \
+            "a double-click in the expanded ranking did not open the show"
+        assert placing() == str(before[2]), (
+            f"a show opened from the expanded ranking is not being placed (placing row {placing()})")
+        assert row_order(page, "[data-rank-row]") == before, (
+            f"the expanded ranking's double-click moved a show: {row_order(page, '[data-rank-row]')}")
+
+        step(62, "step 5/5: Mark as Unwatched ends the placing with the show")
+        page.click("[data-inline-card] [data-pane-unwatch]")
+        page.wait_for_timeout(1000)
+        assert page.locator("[data-inline-card]").count() == 0, "Mark as Unwatched left the pane open"
+        # The placed show is gone from the rail, so no row is highlighted either
+        # way; what a placing state left behind shows is the rail's placing hint
+        # and the other rows' unwatch buttons hidden.
+        still_placing = page.evaluate("""() => {
+            const rail = document.querySelector('[data-rank-row]')?.closest('aside');
+            return /Rough spot for now/.test(rail?.innerText ?? '')
+                || rail?.querySelectorAll('[aria-label="Mark as unwatched"]').length === 0;
+        }""")
+        assert not still_placing, "the rail is still placing after its show was marked unwatched"
+        after = row_order(page, "[data-rank-row]")
+        assert after == before[:2], f"the rail after Mark as Unwatched is {after}, expected {before[:2]}"
+    finally:
+        page.unroute("**/jellyfin/stream/**")
+    step(62, f"PASS - rail and expanded ranking open the show placed, order {before} kept")
+
+
+def test_click_to_rank(page, backend: str, frontend: str, token: str):
+    """With an unwatched show open, a click in the Watched list ranks it there.
+
+    Home's My List adds the open show where you click; the Watched rail did
+    nothing until Rank it was pressed. A click on a row ranks the open show
+    above that row and starts placing it; a double-click on a row still only
+    opens that row's show, so its first click must not rank anything. Both a
+    click-to-rank and a click while placing show at once: waiting out the
+    double-click time first made every click feel slow.
+    """
+    step(63, "step 1/5: three watched shows, an unwatched one open in the pane")
+    ids = season_ids(backend, 5)
+    seed_list(backend, token, ids)
+    unhide(backend, token, ids)
+    mark_watched(backend, token, ids[:3])
+    auth = {"Authorization": f"Bearer {token}"}
+    page.route("**/jellyfin/stream/**", lambda r: r.abort())
+    try:
+        open_random(page, frontend, token, {"width": 1600, "height": 950})
+        page.wait_for_selector("[data-rank-row]", timeout=30_000)
+        before = row_order(page, "[data-rank-row]")
+        open_show(page)
+
+        step(63, "step 2/5: a double-click on a watched row opens it and ranks nothing")
+        human_dblclick(page, f'[data-rank-row="{before[2]}"]')
+        page.wait_for_timeout(1200)
+        assert row_order(page, "[data-rank-row]") == before, (
+            f"a double-click on the Watched list ranked the open show: {row_order(page, '[data-rank-row]')}")
+        page.click("[data-popup-close]")
+        open_show(page)
+        title = pane_title(page)
+
+        step(63, "step 3/5: a click on the second watched row shows the open show above it at once")
+        drawn = """() => [...document.querySelectorAll('[data-rank-row], [data-rank-preview]')]
+            .map(el => el.hasAttribute('data-rank-preview') ? 'open' : +el.dataset.rankRow)"""
+        page.click(f'[data-rank-row="{before[1]}"]')
+        page.wait_for_timeout(150)
+        shown = page.evaluate(drawn)
+        if "open" not in shown and len(shown) == len(before):
+            # Nothing yet: tell "never ranked" apart from "ranked, but late".
+            page.wait_for_timeout(1500)
+            assert len(row_order(page, "[data-rank-row]")) > len(before), \
+                "the Watched list ignored a click while an unwatched show was open"
+        assert shown == [before[0], "open", before[1], before[2]], (
+            f"the Watched list did not show the open show at once - 150 ms after the click it read {shown}")
+        page.wait_for_timeout(1500)
+        after = row_order(page, "[data-rank-row]")
+        assert len(after) == 4, f"a click on the Watched list did not rank the open show ({after})"
+        new_id = next(i for i in after if i not in before)
+        assert after == [before[0], new_id, before[1], before[2]], (
+            f"the open show went to {after.index(new_id) + 1} of {after}, not above the row clicked")
+        placing = page.evaluate(
+            "() => document.querySelector('[data-rank-row][data-placing]')?.dataset.rankRow ?? null")
+        assert placing == str(new_id), f"the ranked show is not being placed (placing {placing})"
+        assert page.locator("[data-inline-card] [data-ranked-label]").count() == 1, \
+            f"the pane ({title}) did not move on to Ranked #n"
+
+        step(63, "step 4/5: a click while placing moves the show at once")
+        page.wait_for_timeout(600)  # past the repeated-press guard
+        page.click(f'[data-rank-row="{before[0]}"]')
+        page.wait_for_timeout(150)
+        moved = row_order(page, "[data-rank-row]")
+        assert moved == [new_id, before[0], before[1], before[2]], (
+            f"a click while placing did not move the show at once - 150 ms after the click it read {moved}")
+        after = moved
+
+        step(63, "step 5/5: the server holds that order")
+        page.wait_for_timeout(2000)
+        rows = requests.get(f"{backend}/api/list", headers=auth, timeout=15,
+                            params={"season": SEEDED_SEASON, "year": SEEDED_YEAR}).json()
+        ranks = {r["mediaId"]: r.get("watchedRank") for r in rows if r.get("watched")}
+        server = sorted(ranks, key=lambda m: ranks[m])
+        assert server == after, f"the server's order {server} is not the order on screen {after}"
+    finally:
+        page.unroute("**/jellyfin/stream/**")
+    step(63, f"PASS - clicked into place {after}, a double-click ranked nothing")
+
+
 SELECTABLE_FLOWS = {
+    "click to rank",
+    "watched show opens placed",
     "options account section",
     "rank it keeps a move",
     "compare 2 users",
@@ -5904,6 +6074,8 @@ def main():
                 ("dblclick opens popup to name", lambda: test_dblclick_opens_popup_to_name(page, args.backend, frontend, token_a)),
                 ("options account section", lambda: test_options_account_section(page, args.backend, frontend, token_a)),
                 ("rank it keeps a move", lambda: test_rank_it_keeps_a_move(page, args.backend, frontend, token_a)),
+                ("watched show opens placed", lambda: test_watched_show_opens_placed(page, args.backend, frontend, token_a)),
+                ("click to rank",       lambda: test_click_to_rank(page, args.backend, frontend, token_a)),
             ]
             if args.only_flows:
                 want = [x.strip() for x in args.only_flows.split(",") if x.strip()]

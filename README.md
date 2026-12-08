@@ -357,6 +357,10 @@ chronological order; all features listed are live.
   playing) and starts placing it in the Watched list: use the arrows, or click
   the show it beats. On a phone, Rank it pauses the episode and slides the
   Watched list open over it; closing the list goes back to the episode.
+  Double-click a show in the Watched list (or the expanded ranking) to open it
+  the same way, already being placed, with Mark as Unwatched beside it. With
+  an unwatched show open, click a show in the Watched list to rank the open
+  one right above it, without pressing Rank it.
   **Expand ranking** shows the whole Watched list at once
   over the wheel, as posters or a list - drag any show to a new place, click
   the space after the last show to put one last.

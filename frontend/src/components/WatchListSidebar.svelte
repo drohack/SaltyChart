@@ -10,6 +10,7 @@
 import { dragged } from '../stores/drag';
 import { displayTitle } from '../lib/titles';
 import PlacingArrows from './PlacingArrows.svelte';
+import { createSingleClick } from '../lib/singleClick';
 /**
  * The row's name. `customNames` alone, not `item.customName`: it is seeded
  * from the list's names (`seedNames`) and holds every edit since, including
@@ -263,10 +264,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
 
   /** Renaming a show is Home's pop-up, opened on its name box (`name`). */
   function nameRow(item: any) {
-    if (pendingPick) {
-      clearTimeout(pendingPick);
-      pendingPick = null;
-    }
+    rowClick.cancel();
     dispatch('name', item);
   }
 
@@ -330,21 +328,15 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
   }
 
   // A row click places the open show; a double-click on a row opens that row's
-  // show instead. Its first click arrives first, so a pick waits out the
-  // double-click time and a double-click cancels it - otherwise a double-click
-  // would move the placed show and then open the other one.
-  const DOUBLE_CLICK_MS = 300;
-  let pendingPick: ReturnType<typeof setTimeout> | null = null;
+  // show instead (lib/singleClick.ts).
+  const rowClick = createSingleClick();
 
   function onRowClick(e: MouseEvent, item: any) {
-    if (e.detail > 1) return; // the second click of a double-click
     if (!clickToAdd && (placingId == null || item.id === placingId)) return;
-    if (pendingPick) clearTimeout(pendingPick);
-    pendingPick = setTimeout(() => {
-      pendingPick = null;
+    rowClick.click(e.detail, () => {
       const i = list.findIndex((it) => it.id === item.id);
       if (i !== -1) pickRow(item, i);
-    }, DOUBLE_CLICK_MS);
+    });
   }
 
   function pickRow(item: any, i: number) {

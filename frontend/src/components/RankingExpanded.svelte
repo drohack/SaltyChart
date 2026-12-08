@@ -3,6 +3,7 @@
   import { options } from '../stores/options';
   import { moveIndex, nudgeTarget } from '../lib/rankPlacement';
   import { displayTitle } from '../lib/titles';
+  import { createClickPair } from '../lib/singleClick';
 
   /**
    * The expanded ranking - the whole list at once: Randomize's Watched list
@@ -119,9 +120,24 @@
     cancelDrag();
   }
   function cancelDrag() { press = null; dragIdx = -1; over = null; }
-  function clickItem(i: number) {
+  // A click places the show being placed at once, and the second click of a
+  // double-click takes that back and opens the first click's show instead
+  // (lib/singleClick.ts). `i === n` is the "put it last" spot.
+  const clicks = createClickPair<any>();
+  function clickItem(e: MouseEvent, i: number) {
+    if (e.detail > 1) {
+      const first = clicks.second();
+      if (first) dispatch('view', first);
+      return;
+    }
     if (suppressClick) return;
+    const item = i < n ? list[i] : null;
+    const before = list;
     pick(i);
+    if (!item) return;
+    // A click refused as a repeated press moved nothing and opens nothing.
+    if (list !== before) clicks.first(item, () => emit(before));
+    else if (Date.now() - lastMoveAt >= GUARD_MS || i === placingIdx || placingIdx === -1) clicks.first(item);
   }
 
   // Sizing: the body's box decides the layout, so every show fits without
@@ -258,8 +274,7 @@
             on:pointerenter={() => (hoverIdx = i)}
             on:pointerleave={() => { if (hoverIdx === i) hoverIdx = -1; }}
             on:pointerdown={(e) => pressItem(e, i)}
-            on:click={() => clickItem(i)}
-            on:dblclick={() => { if (placingIdx === -1) dispatch('view', item); }}>
+            on:click={(e) => clickItem(e, i)}>
             <span class="shrink-0 text-right font-extrabold tabular-nums" style="font-size: {rowFont + 1}px; width: {rowFont * 2}px">{i + 1}</span>
             <img class="shrink-0 rounded-sm object-cover pointer-events-none" alt=""
               style="height: {rowH - 6}px; width: {Math.round((rowH - 6) * 0.705)}px"
@@ -274,7 +289,7 @@
             style="grid-row: span {listRows - (n % listRows)}"
             on:pointerenter={() => (hoverIdx = n)}
             on:pointerleave={() => { if (hoverIdx === n) hoverIdx = -1; }}
-            on:click={() => clickItem(n)}></div>
+            on:click={(e) => clickItem(e, n)}></div>
         {/if}
       </div>
     {:else}
@@ -293,8 +308,7 @@
             on:pointerenter={() => (hoverIdx = i)}
             on:pointerleave={() => { if (hoverIdx === i) hoverIdx = -1; }}
             on:pointerdown={(e) => pressItem(e, i)}
-            on:click={() => clickItem(i)}
-            on:dblclick={() => { if (placingIdx === -1) dispatch('view', item); }}>
+            on:click={(e) => clickItem(e, i)}>
             <div class="relative rounded overflow-hidden bg-base-300 {i === placingIdx ? 'ring-4 ring-primary' : placingIdx === -1 ? 'hover-ring' : ''}"
               style="width: {grid.w}px; height: {Math.round(grid.w / 0.705)}px">
               <img class="w-full h-full object-cover pointer-events-none" alt=""
@@ -320,7 +334,7 @@
             style="grid-column: span {grid.cols - (n % grid.cols)}"
             on:pointerenter={() => (hoverIdx = n)}
             on:pointerleave={() => { if (hoverIdx === n) hoverIdx = -1; }}
-            on:click={() => clickItem(n)}></div>
+            on:click={(e) => clickItem(e, n)}></div>
         {/if}
       </div>
     {/if}

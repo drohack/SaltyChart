@@ -588,6 +588,18 @@ let hideWriteError = '';
     if (placingId != null && placingId !== id) placingId = null;
   }
 
+  /**
+   * A show opened from the Watched rail or the expanded ranking is the one
+   * being placed, as one just ranked is - highlighted, with its arrows, and
+   * "Ranked #n" in the pane: however a ranked show is opened it acts the same
+   * (the owner's rule, as on Home).
+   */
+  function openRanked(item: any) {
+    selected = item;
+    showModal = true;
+    placingId = item.id;
+  }
+
   // Loading state while fetching list & anime
   let loading = false;
 
@@ -1531,9 +1543,10 @@ $: {
   // keeps playing - and starts placing it in the rank list.
   let spinNextArmed = true;
   let armTimer: ReturnType<typeof setTimeout> | null = null;
-  function rankIt() {
+  /** `at`: where in the Watched list it goes - a click on the rail; otherwise "Add Watched to". */
+  function rankIt(at?: number) {
     if (!selected) return;
-    if (!selectedWatched) toggleWatched(selected.id, true);
+    if (!selectedWatched) toggleWatched(selected.id, true, at);
     placingId = selected.id;
     // On a PC the rail sits beside the pane. Narrower, the Watched list is a
     // drawer: Rank it pauses the episode and opens it over the show, so the
@@ -1665,7 +1678,7 @@ $: {
   const handleBackgroundImageDrop = (e: DragEvent) => readImage(droppedImage(e), (url) => (backgroundImage = url));
 
   /** Toggle watched flag for a given mediaId */
-  async function toggleWatched(id: number, watched: boolean) {
+  async function toggleWatched(id: number, watched: boolean, at?: number) {
     if (watched) {
       const addToTop = $options.addWatchedTo === 'TOP';
 
@@ -1727,12 +1740,20 @@ $: {
         const data = anime.find((a) => a.id === id);
         const entry = watchList.find((w) => w.mediaId === id);
         if (data && entry) {
-          const at = $options.addWatchedTo === 'TOP' ? 0 : watchedRank.length;
-          watchedRank = insertAt(watchedRank, railRow(data, entry), at);
+          const pos = at ?? ($options.addWatchedTo === 'TOP' ? 0 : watchedRank.length);
+          watchedRank = insertAt(watchedRank, railRow(data, entry), pos);
+          // Ranks follow the rail, as after a move (applyRankOrder).
+          if (at != null) {
+            watchList = watchList.map((w) => {
+              const i = watchedRank.findIndex((it) => it.id === w.mediaId);
+              return i === -1 ? w : { ...w, watchedRank: i };
+            });
+          }
         }
       }
     } else {
       watchedRank = watchedRank.filter((it) => it.id !== id);
+      if (placingId === id) placingId = null; // nothing left to place
     }
 
     if ($authToken) {
@@ -2212,15 +2233,14 @@ $: {
         <WatchedRankingSidebar
           bind:this={rankSidebar}
           {placingId}
+          clickToRank={showModal && !!selected && !selectedWatched && placingId == null}
+          openShow={selected}
           list={watchedRank}
           on:update={(e) => applyRankOrder(e.detail)}
+          on:rankat={(e) => rankIt(e.detail)}
           on:expand={openRanking}
           on:unwatch={(e) => toggleWatched(e.detail, false)}
-          on:view={(e) => {
-            // Double-click on watched item opens the pane
-            selected = e.detail;
-            showModal = true;
-          }}
+          on:view={(e) => openRanked(e.detail)}
         />
       </div>
     </div>
@@ -2510,13 +2530,18 @@ $: {
               {#if placingId === selected.id}
                 <!-- Same slots as before Rank it was pressed: Spin next takes Spin
                      again's place, and Rank it's place becomes a label - nothing
-                     clickable sits where the second click of a double-click lands. -->
-                <button class="btn btn-primary min-w-[8.5rem] ml-auto" data-spin-next
+                     clickable sits where the second click of a double-click lands.
+                     Mark as Unwatched takes Hide's. -->
+                <button class="btn btn-secondary mr-auto" data-pane-unwatch
+                  on:click={() => { showModal = false; toggleWatched(selected.id, false); }}>
+                  Mark as Unwatched
+                </button>
+                <button class="btn btn-primary min-w-[8.5rem]" data-spin-next
                   class:btn-disabled={!spinNextArmed} on:click={spinNext}>Spin next</button>
                 <span class="min-w-[7.5rem] h-12 px-3 rounded-btn border-2 border-primary text-primary font-semibold flex items-center justify-center"
                   data-ranked-label>Ranked #<span class="inline-block min-w-[2ch] text-left tabular-nums">{placingRank ?? '?'}</span></span>
               {:else if selectedWatched}
-                <button class="btn btn-secondary ml-auto" on:click={() => { showModal = false; toggleWatched(selected.id, false); }}>
+                <button class="btn btn-secondary ml-auto" data-pane-unwatch on:click={() => { showModal = false; toggleWatched(selected.id, false); }}>
                   Mark as Unwatched
                 </button>
               {:else}
@@ -2527,7 +2552,7 @@ $: {
                   </span>
                 </button>
                 <button class="btn btn-outline min-w-[8.5rem]" on:click={spinNext}>Spin again</button>
-                <button class="btn btn-primary min-w-[7.5rem]" data-rank-it on:click={rankIt}>Rank it</button>
+                <button class="btn btn-primary min-w-[7.5rem]" data-rank-it on:click={() => rankIt()}>Rank it</button>
               {/if}
           </div>
         </div>
@@ -2547,7 +2572,7 @@ $: {
           on:update={(e) => applyRankOrder(e.detail)}
           on:collapse={collapseRanking}
           on:spinnext={spinNext}
-          on:view={(e) => { rankExpanded = false; selected = e.detail; showModal = true; }}
+          on:view={(e) => { rankExpanded = false; openRanked(e.detail); }}
         />
       </div>
     </div>
