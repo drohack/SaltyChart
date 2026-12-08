@@ -39,12 +39,14 @@ writing a page-local copy (unit tests in `frontend/tests`, `npm run test:unit`):
   show pane and the pop-up: only the users chosen under "Nicknames from", never
   yourself, and not even requested when that leaves nobody.
 - `PlacingArrows.svelte` - the up/down arrows on the row being placed.
-- `lib/singleClick.ts` - rows where a click places a show and a double-click
-  opens the row's show. `createClickPair` (the Watched rail, the expanded
-  ranking): the click acts at once and the double-click's second click takes
-  it back, so no click waits. `createSingleClick` (My List): the click waits
-  out `DOUBLE_CLICK_MS` and the double-click cancels it. Either way opening a
-  show never moves the placed one.
+- **Ranking mode, the same on all three lists** (My List, the Watched rail,
+  the expanded ranking; the owner's call): while a show is being ranked - placed,
+  or added/ranked by a click - a click acts at once and a double-click opens
+  no other show, since one is already being ranked; it is one pick. Outside
+  ranking mode a double-click opens the row's show. No click waits for a
+  possible double-click, and none needs to: the second click of a double-click
+  lands either on the show the first one moved, or on the same row it is
+  already in front of, so it never moves anything.
 - `RankingExpanded.svelte` - the expanded ranking (see each page below).
 
 The two sidebars still keep their own placing glue (the repeated-press
@@ -136,9 +138,9 @@ next one is already at the top.
   on its title) opens that show on the name box with its name selected to type
   over (`name` -> `openToName`). **Remove from My List** is a button in the
   pop-up's foot beside Placed #n; there is no separate rename dialog (the
-  owner's call). A row click that would place or add waits out the
-  double-click time (`lib/singleClick.ts`), so a double-click opens the other
-  show without first moving the placed one. Flow 59.
+  owner's call). While a show is being placed or click-to-add is on, that is
+  ranking mode (see *Shared by Home and Randomize*): a double-click on another
+  row is one pick and opens nothing. Flow 59.
 - **My List edits save through `queueListSave`** (the shared save queue, see
   *Shared by Home and Randomize*). Each save carries its season, so a pending
   edit still goes to the season it was made in after a season change. A held
@@ -331,22 +333,24 @@ next one is already at the top.
   which made a phone close the show, open the list and find the show by hand
   (the owner's complaint, 2026-10-20). Flow 40 step 6. **Opening a different show ends the last one's placement**
   (`endPlacementUnless`) - left running, the new show had no Enter and its
-  arrows moved the old show. Only spin, Spin next, a season change, another
-  show or Mark as Unwatched end it. **A show opened from the Watched rail or
+  arrows moved the old show. Closing the pane ends it too, as on Home
+  (`$: if (!showModal) placingId = null`): in ranking mode a double-click
+  opens nothing, so a placement outliving its pane left no way to open a
+  ranked show but a spin. A phone ranks in the drawer over the open show. **A show opened from the Watched rail or
   the expanded ranking is placed at once** (`openRanked`), as one just ranked
   is - highlighted, its arrows, "Ranked #n" and Spin next in the pane, with
   Mark as Unwatched in Hide's slot: however a ranked show is opened it acts the
-  same (the owner's rule, as on Home). A double-click opens another show even
-  mid-placement, and a double-click straight after an arrow press is ignored
-  (a repeated press, not a request). Flow 62. **Click-to-rank**: while an
+  same (the owner's rule, as on Home). While a show is placed the rail and the
+  expanded ranking are in ranking mode (see *Shared by Home and Randomize*): a
+  double-click on another show is one pick and opens nothing; in the expanded
+  ranking a double-click on the placed show itself goes back to it. Flow 62.
+  **Click-to-rank**: while an
   unwatched show is open, a click on a Watched row ranks it above that row
   (`clickToRank` -> `rankat` -> `rankIt(at)`), and the space under the last
   row ranks it last - Home's click-to-add, on the rail. The row's unwatch X is
-  hidden meanwhile, since its click would be a pick too. **No click waits**
-  (the owner's call - a third of a second read as lag): the open show is drawn
-  where it goes at once (`data-rank-preview`) and ranked once a double-click
-  is ruled out, and a click while placing moves the show at once, the
-  double-click putting it back (`createClickPair`). Flow 63.
+  hidden meanwhile, since its click would be a pick too. The show is ranked
+  at once (the owner's call - waiting out the double-click time read as lag).
+  Flow 63.
 - **The expanded ranking** (`RankingExpanded.svelte`, the rail's "Expand
   ranking", PC only, flow 48): the whole Watched list over the wheel area,
   sized so every show fits without scrolling at laptop size. Posters or List

@@ -579,10 +579,9 @@ let hideWriteError = '';
    * Opening a different show ends the last one's placement. Left running, the
    * new show's pane had no Enter, its arrows nudged the previous show around
    * the rail, and every rail click moved that show - until the next spin.
-   * Closing the pane does NOT end it: on a phone the rail is a drawer, and the
-   * show is placed after the sheet is closed. A plain function, so the reactive
-   * block calling it does not depend on `placingId` (Rank it sets that, and a
-   * re-run would unmount the playing episode).
+   * A plain function, so the reactive block calling it does not depend on
+   * `placingId` (Rank it sets that, and a re-run would unmount the playing
+   * episode).
    */
   function endPlacementUnless(id: number) {
     if (placingId != null && placingId !== id) placingId = null;
@@ -599,6 +598,11 @@ let hideWriteError = '';
     showModal = true;
     placingId = item.id;
   }
+  // Closing the pane ends the placement, as closing Home's pop-up does: while
+  // a show is placed the lists are in ranking mode and a double-click opens
+  // nothing, so a placement outliving its pane would leave no way to open a
+  // ranked show but a spin. (A phone ranks in the drawer over the open show.)
+  $: if (!showModal) placingId = null;
 
   // Loading state while fetching list & anime
   let loading = false;
@@ -1753,7 +1757,6 @@ $: {
       }
     } else {
       watchedRank = watchedRank.filter((it) => it.id !== id);
-      if (placingId === id) placingId = null; // nothing left to place
     }
 
     if ($authToken) {
@@ -2234,7 +2237,6 @@ $: {
           bind:this={rankSidebar}
           {placingId}
           clickToRank={showModal && !!selected && !selectedWatched && placingId == null}
-          openShow={selected}
           list={watchedRank}
           on:update={(e) => applyRankOrder(e.detail)}
           on:rankat={(e) => rankIt(e.detail)}

@@ -10,7 +10,6 @@
 import { dragged } from '../stores/drag';
 import { displayTitle } from '../lib/titles';
 import PlacingArrows from './PlacingArrows.svelte';
-import { createSingleClick } from '../lib/singleClick';
 /**
  * The row's name. `customNames` alone, not `item.customName`: it is seeded
  * from the list's names (`seedNames`) and holds every edit since, including
@@ -262,9 +261,9 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
   // Custom labels keyed by mediaId
   let customNames: Record<number, string> = {};
 
-  /** Renaming a show is Home's pop-up, opened on its name box (`name`). */
+  /** Renaming a show is Home's pop-up, opened on its name box (`name`) - but not another show while one is being ranked. */
   function nameRow(item: any) {
-    rowClick.cancel();
+    if (ranking && item.id !== placingId) return;
     dispatch('name', item);
   }
 
@@ -327,16 +326,16 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
     move(i, list.length);
   }
 
-  // A row click places the open show; a double-click on a row opens that row's
-  // show instead (lib/singleClick.ts).
-  const rowClick = createSingleClick();
+  // Ranking mode - the open show is being added by a click or placed: a row
+  // click acts at once, and a double-click opens nothing, since there is
+  // already a show being ranked (the owner's call). Otherwise a double-click
+  // on a show's name opens it.
+  $: ranking = clickToAdd || placingInList;
 
-  function onRowClick(e: MouseEvent, item: any) {
+  function onRowClick(item: any) {
     if (!clickToAdd && (placingId == null || item.id === placingId)) return;
-    rowClick.click(e.detail, () => {
-      const i = list.findIndex((it) => it.id === item.id);
-      if (i !== -1) pickRow(item, i);
-    });
+    const i = list.findIndex((it) => it.id === item.id);
+    if (i !== -1) pickRow(item, i);
   }
 
   function pickRow(item: any, i: number) {
@@ -614,7 +613,7 @@ $: collapsedClass = collapsed ? 'translate-x-full sm:translate-x-0' : '';
                 : 'bg-base-100 ') +
             (dragIdx === i && placeholder !== -1 ? 'invisible' : '')
           }
-          on:click={(e) => onRowClick(e, item)}
+          on:click={() => onRowClick(item)}
           draggable="true"
           on:dragstart={() => (dragIdx = i)}
           on:dragend={() => {

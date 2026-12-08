@@ -215,17 +215,18 @@ place while the grid stays the page you return to:
   the move saves); a card still opens it playing.
 - renaming a My List show (59): double-click or Enter on it opens the pop-up
   with the name selected to type over, the trailer waiting and its arrows on;
-  a card's cover opens it on the name box too; while another
-  show is being placed nothing moves; Remove from My List is in the pop-up.
+  a card's cover opens it on the name box too; while a show is being placed
+  a double-click on another is one pick and opens nothing; Remove from My
+  List is in the pop-up.
 - a watched show opened on Randomize (62): a double-click in the Watched rail
   or the expanded ranking opens the pane with that show being placed - its
-  arrows, "Ranked #n", Mark as Unwatched - even while another is placed, and
-  the double-click's first click moves nothing; Mark as Unwatched ends it.
+  arrows, "Ranked #n", Mark as Unwatched; while one is placed a double-click
+  on another is one pick and opens nothing, on the placed show it goes back
+  to it; closing the pane ends that; Mark as Unwatched ends it.
 - click to rank (63): with an unwatched show open, a click on a Watched row
-  ranks it above that row and places it, saved in that order; a
-  double-click on a row opens that show and ranks nothing; the ranked show
-  and a click while placing both show within 150 ms, not after the
-  double-click time.
+  ranks it above that row and places it, saved in that order; the ranked show
+  and a click while placing both show within 150 ms; a double-click while
+  ranking is one pick and opens nothing.
 
 Seeds from live season data - the old hardcoded mediaIds aged out of the
 season entirely, so every seeded list joined against zero shows and the
@@ -3364,9 +3365,9 @@ def test_dblclick_opens_popup_to_name(page, backend: str, frontend: str, token: 
 
     There is no separate rename box (the owner's call): the pop-up opens on
     the name box with the current name selected, so typing replaces it, and
-    the trailer waits. Remove from My List is in the pop-up's foot. While
-    another show is being placed, the double-click's first click must not also
-    move it.
+    the trailer waits. Remove from My List is in the pop-up's foot. While a
+    show is being placed the list is in ranking mode: a double-click on another
+    show is one pick and opens nothing (the owner's call).
     """
     step(59, "step 1/6: three shows on the list, one named, autoplay on, at 1920x1080")
     ids = season_ids(backend, 3)
@@ -3452,27 +3453,38 @@ def test_dblclick_opens_popup_to_name(page, backend: str, frontend: str, token: 
         page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
         page.wait_for_selector("[data-show-popup]", state="detached", timeout=5_000)
 
-        step(59, "step 5/6: while placing a show, double-clicking another opens it and moves nothing")
+        step(59, "step 5/6: while placing a show, a double-click on another is one pick and opens nothing")
         page.locator('button:has(img[src*="ytimg.com"])').first.click()
         page.wait_for_selector("[data-show-popup]", timeout=10_000)
+        placed = int(page.get_attribute("[data-show-popup]", "data-show-popup"))
         page.click("[data-popup-add]")
         page.wait_for_selector("[data-placing]", timeout=5_000)
         page.wait_for_timeout(1500)
-        before = row_order(page, "[data-list-row]")
-        human_dblclick(page, f"[data-list-row='{ids[0]}'] button[title]")
+        # To the top first: the double-click then aims BELOW the placed show,
+        # so the row it aims at stays under the pointer after the first click
+        # moves the placed show - and would be the one opened if a double-click
+        # still opened shows while ranking.
+        page.click(f"[data-list-row='{ids[0]}'] button[title]")
         page.wait_for_timeout(1500)
-        after = row_order(page, "[data-list-row]")
-        assert after == before, f"double-clicking a show while placing another also moved it: {before} -> {after}"
-        assert [w["mediaId"] for w in server_list(backend, token)] == before, "the double-click's stray move was saved"
+        before = row_order(page, "[data-list-row]")
+        assert before[0] == placed, f"a click on the top row while placing did not put the show first: {before}"
+        human_dblclick(page, f"[data-list-row='{ids[2]}'] button[title]")
+        page.wait_for_timeout(1500)
         open_id = page.get_attribute("[data-show-popup]", "data-show-popup")
-        assert open_id == str(ids[0]), f"double-clicking a show while placing another left the pop-up on {open_id}"
-        assert name_box()["focused"], "double-click while placing opened the pop-up without the cursor in the name box"
+        assert open_id == str(placed), (
+            f"a double-click on My List while ranking opened another show ({open_id}, ranking {placed})")
+        expect = [m for m in before if m != placed]
+        expect.insert(expect.index(ids[2]), placed)
+        after = row_order(page, "[data-list-row]")
+        assert after == expect, (
+            f"a double-click on My List while ranking was not one pick: {before} -> {after}, expected {expect}")
+        assert [w["mediaId"] for w in server_list(backend, token)] == after, "the double-click's pick was not saved"
 
         step(59, "step 6/6: Remove from My List in the pop-up takes the show off the list")
         page.click("[data-popup-remove]")
         page.wait_for_timeout(1500)
-        assert ids[0] not in row_order(page, "[data-list-row]"), "Remove from My List left the show in My List"
-        assert ids[0] not in [w["mediaId"] for w in server_list(backend, token)], "Remove from My List did not save"
+        assert placed not in row_order(page, "[data-list-row]"), "Remove from My List left the show in My List"
+        assert placed not in [w["mediaId"] for w in server_list(backend, token)], "Remove from My List did not save"
         assert page.locator("[data-popup-add]").count() == 1, "after Remove the pop-up does not offer Add to My List"
         page.locator('[data-show-popup] button[aria-label="Close trailer"]').click()
     finally:
@@ -3482,7 +3494,7 @@ def test_dblclick_opens_popup_to_name(page, backend: str, frontend: str, token: 
             requests.put(f"{backend}/api/options", headers=ah, timeout=15, json=opts)
         if size:
             page.set_viewport_size(size)
-    step(59, "PASS - double-click and Enter open the pop-up with the name selected, nothing moves, Remove is in the pop-up")
+    step(59, "PASS - double-click and Enter open the pop-up with the name selected, one pick while ranking, Remove is in the pop-up")
 
 
 def test_leftover_survives_sidebar_edit(page, backend: str, frontend: str, token: str):
@@ -4430,11 +4442,11 @@ def test_watched_show_opens_placed(page, backend: str, frontend: str, token: str
     Home's rule, on Randomize: however a show in your ranking is opened, it is
     the show being placed - highlighted, with its arrows, "Ranked #n" in the
     pane. A double-click on the rail used to open a pane with only Mark as
-    Unwatched, and did nothing at all while another show was being placed. A
-    double-click's first click must not move the placed show either: that
-    click is a pick while placing, so a pick waits out the double-click time.
+    Unwatched. While a show is placed the lists are in ranking mode, as My List
+    is: a double-click on another show is one pick and opens nothing (the
+    owner's call), and closing the pane ends ranking mode.
     """
-    step(62, "step 1/5: three watched shows, Randomize at 1600x950")
+    step(62, "step 1/6: three watched shows, Randomize at 1600x950")
     ids = season_ids(backend, 5)
     seed_list(backend, token, ids)
     unhide(backend, token, ids)
@@ -4444,48 +4456,67 @@ def test_watched_show_opens_placed(page, backend: str, frontend: str, token: str
         open_random(page, frontend, token, {"width": 1600, "height": 950})
         page.evaluate("() => localStorage.setItem('randomizeRankView', 'list')")
         page.wait_for_selector("[data-rank-row]", timeout=30_000)
-        before = row_order(page, "[data-rank-row]")
-        assert len(before) == 3, f"expected 3 watched rows, saw {before}"
+        b = row_order(page, "[data-rank-row]")
+        assert len(b) == 3, f"expected 3 watched rows, saw {b}"
         placing = lambda: page.evaluate(
             "() => document.querySelector('[data-rank-row][data-placing]')?.dataset.rankRow ?? null")
+        order = lambda: row_order(page, "[data-rank-row]")
 
-        step(62, "step 2/5: double-click a rail row - the pane opens with that show being placed")
-        human_dblclick(page, f'[data-rank-row="{before[1]}"]')
+        step(62, "step 2/6: double-click a rail row - the pane opens with that show being placed")
+        human_dblclick(page, f'[data-rank-row="{b[0]}"]')
         page.wait_for_selector("[data-inline-card]", timeout=15_000)
         page.wait_for_timeout(800)
-        assert placing() == str(before[1]), (
+        assert placing() == str(b[0]), (
             f"a watched show opened from the rail is not being placed (placing row {placing()})")
-        assert page.locator(f'[data-rank-row="{before[1]}"] [data-rank-up]').count() == 1, \
+        assert page.locator(f'[data-rank-row="{b[0]}"] [data-rank-up]').count() == 1, \
             "the opened show's rail row has no placing arrows"
         assert page.locator("[data-inline-card] [data-ranked-label]").count() == 1, \
             "the pane does not say Ranked #n for a watched show opened from the rail"
         assert page.locator("[data-inline-card] [data-pane-unwatch]").count() == 1, \
             "the pane lost Mark as Unwatched while the show is being placed"
 
-        # Aimed at the row ABOVE the placed show: its first click really moves
-        # the placed show (in front of the row just below would change nothing),
-        # so "nothing moved" means the double-click put it back.
-        step(62, "step 3/5: double-click another row while placing - it opens, nothing moves")
-        human_dblclick(page, f'[data-rank-row="{before[0]}"]')
+        # Aimed below the placed show: the first click moves it to just above
+        # the row aimed at, which stays under the pointer for the second click.
+        step(62, "step 3/6: double-click another row while placing - one pick, nothing opens")
+        human_dblclick(page, f'[data-rank-row="{b[2]}"]')
         page.wait_for_timeout(1200)
-        assert placing() == str(before[0]), (
-            f"a double-click while placing did not open the other show (placing row {placing()})")
-        assert row_order(page, "[data-rank-row]") == before, (
-            f"the double-click moved the placed show: {row_order(page, '[data-rank-row]')} vs {before}")
+        assert placing() == str(b[0]), (
+            f"a double-click on the rail while ranking opened another show (placing row {placing()})")
+        assert order() == [b[1], b[0], b[2]], (
+            f"a double-click on the rail while ranking was not one pick: {order()}, expected {[b[1], b[0], b[2]]}")
 
-        step(62, "step 4/5: the same from the expanded ranking")
+        step(62, "step 4/6: the same in the expanded ranking; a double-click on the placed show goes back to it")
+        page.wait_for_timeout(600)  # past the repeated-press guard
         page.click("[data-rank-expand]")
         page.wait_for_selector("[data-rank-board-row]", timeout=10_000)
-        human_dblclick(page, f'[data-rank-board-row="{before[2]}"]')
+        # Aimed above the placed show: the first click moves the placed show
+        # under the pointer, so its second click lands on the placed show and
+        # must not count as a double-click on it.
+        human_dblclick(page, f'[data-rank-board-row="{b[1]}"]')
+        page.wait_for_timeout(1200)
+        assert page.locator("[data-rank-board-row]").count() > 0, \
+            "a double-click in the expanded ranking while ranking opened another show"
+        assert placing() == str(b[0]), f"the expanded ranking's double-click changed the placed show ({placing()})"
+        assert order() == [b[0], b[1], b[2]], (
+            f"the expanded ranking's double-click while ranking was not one pick: {order()}")
+        human_dblclick(page, f'[data-rank-board-row="{b[0]}"]')
         page.wait_for_timeout(1200)
         assert page.locator("[data-rank-board-row]").count() == 0, \
-            "a double-click in the expanded ranking did not open the show"
-        assert placing() == str(before[2]), (
-            f"a show opened from the expanded ranking is not being placed (placing row {placing()})")
-        assert row_order(page, "[data-rank-row]") == before, (
-            f"the expanded ranking's double-click moved a show: {row_order(page, '[data-rank-row]')}")
+            "a double-click on the placed show in the expanded ranking did not go back to it"
+        assert placing() == str(b[0]), f"going back from the expanded ranking ended the placing ({placing()})"
 
-        step(62, "step 5/5: Mark as Unwatched ends the placing with the show")
+        step(62, "step 5/6: closing the pane ends ranking mode; a double-click opens a show again")
+        page.click("[data-popup-close]")
+        page.wait_for_timeout(600)
+        assert placing() is None, f"closing the pane left the show being placed (placing row {placing()})"
+        human_dblclick(page, f'[data-rank-row="{b[2]}"]')
+        page.wait_for_selector("[data-inline-card]", timeout=15_000)
+        page.wait_for_timeout(800)
+        assert placing() == str(b[2]), (
+            f"after closing the pane a double-click on the rail did not open the show placed ({placing()})")
+        assert order() == [b[0], b[1], b[2]], f"opening a show from the rail moved a show: {order()}"
+
+        step(62, "step 6/6: Mark as Unwatched ends the placing with the show")
         page.click("[data-inline-card] [data-pane-unwatch]")
         page.wait_for_timeout(1000)
         assert page.locator("[data-inline-card]").count() == 0, "Mark as Unwatched left the pane open"
@@ -4498,11 +4529,10 @@ def test_watched_show_opens_placed(page, backend: str, frontend: str, token: str
                 || rail?.querySelectorAll('[aria-label="Mark as unwatched"]').length === 0;
         }""")
         assert not still_placing, "the rail is still placing after its show was marked unwatched"
-        after = row_order(page, "[data-rank-row]")
-        assert after == before[:2], f"the rail after Mark as Unwatched is {after}, expected {before[:2]}"
+        assert order() == [b[0], b[1]], f"the rail after Mark as Unwatched is {order()}, expected {[b[0], b[1]]}"
     finally:
         page.unroute("**/jellyfin/stream/**")
-    step(62, f"PASS - rail and expanded ranking open the show placed, order {before} kept")
+    step(62, "PASS - rail and expanded ranking open the show placed; while ranking a double-click is one pick")
 
 
 def test_click_to_rank(page, backend: str, frontend: str, token: str):
@@ -4510,13 +4540,12 @@ def test_click_to_rank(page, backend: str, frontend: str, token: str):
 
     Home's My List adds the open show where you click; the Watched rail did
     nothing until Rank it was pressed. A click on a row ranks the open show
-    above that row and starts placing it; a double-click on a row still only
-    opens that row's show, so its first click must not rank anything. Both a
-    click-to-rank and a click while placing show at once: waiting out the
-    double-click time first made every click feel slow.
+    above that row and starts placing it, at once: waiting out the
+    double-click time first made every click feel slow. That is ranking mode,
+    so a double-click is one pick and opens nothing (the owner's call).
     """
     step(63, "step 1/5: three watched shows, an unwatched one open in the pane")
-    ids = season_ids(backend, 5)
+    ids = season_ids(backend, 6)
     seed_list(backend, token, ids)
     unhide(backend, token, ids)
     mark_watched(backend, token, ids[:3])
@@ -4525,62 +4554,69 @@ def test_click_to_rank(page, backend: str, frontend: str, token: str):
     try:
         open_random(page, frontend, token, {"width": 1600, "height": 950})
         page.wait_for_selector("[data-rank-row]", timeout=30_000)
-        before = row_order(page, "[data-rank-row]")
-        open_show(page)
-
-        step(63, "step 2/5: a double-click on a watched row opens it and ranks nothing")
-        human_dblclick(page, f'[data-rank-row="{before[2]}"]')
-        page.wait_for_timeout(1200)
-        assert row_order(page, "[data-rank-row]") == before, (
-            f"a double-click on the Watched list ranked the open show: {row_order(page, '[data-rank-row]')}")
-        page.click("[data-popup-close]")
+        b = row_order(page, "[data-rank-row]")
         open_show(page)
         title = pane_title(page)
 
-        step(63, "step 3/5: a click on the second watched row shows the open show above it at once")
-        drawn = """() => [...document.querySelectorAll('[data-rank-row], [data-rank-preview]')]
-            .map(el => el.hasAttribute('data-rank-preview') ? 'open' : +el.dataset.rankRow)"""
-        page.click(f'[data-rank-row="{before[1]}"]')
+        step(63, "step 2/5: a click on the second watched row ranks the open show above it at once")
+        page.click(f'[data-rank-row="{b[1]}"]')
         page.wait_for_timeout(150)
-        shown = page.evaluate(drawn)
-        if "open" not in shown and len(shown) == len(before):
+        shown = row_order(page, "[data-rank-row]")
+        if len(shown) == len(b):
             # Nothing yet: tell "never ranked" apart from "ranked, but late".
             page.wait_for_timeout(1500)
-            assert len(row_order(page, "[data-rank-row]")) > len(before), \
+            assert len(row_order(page, "[data-rank-row]")) > len(b), \
                 "the Watched list ignored a click while an unwatched show was open"
-        assert shown == [before[0], "open", before[1], before[2]], (
-            f"the Watched list did not show the open show at once - 150 ms after the click it read {shown}")
-        page.wait_for_timeout(1500)
-        after = row_order(page, "[data-rank-row]")
-        assert len(after) == 4, f"a click on the Watched list did not rank the open show ({after})"
-        new_id = next(i for i in after if i not in before)
-        assert after == [before[0], new_id, before[1], before[2]], (
-            f"the open show went to {after.index(new_id) + 1} of {after}, not above the row clicked")
+            raise AssertionError("the Watched list did not rank the open show at once - "
+                                 f"150 ms after the click it read {shown}")
+        new = next(i for i in shown if i not in b)
+        assert shown == [b[0], new, b[1], b[2]], (
+            f"the open show went to {shown.index(new) + 1} of {shown}, not above the row clicked")
         placing = page.evaluate(
             "() => document.querySelector('[data-rank-row][data-placing]')?.dataset.rankRow ?? null")
-        assert placing == str(new_id), f"the ranked show is not being placed (placing {placing})"
+        assert placing == str(new), f"the ranked show is not being placed (placing {placing})"
         assert page.locator("[data-inline-card] [data-ranked-label]").count() == 1, \
             f"the pane ({title}) did not move on to Ranked #n"
 
-        step(63, "step 4/5: a click while placing moves the show at once")
+        step(63, "step 3/5: a click while placing moves the show at once")
         page.wait_for_timeout(600)  # past the repeated-press guard
-        page.click(f'[data-rank-row="{before[0]}"]')
+        page.click(f'[data-rank-row="{b[0]}"]')
         page.wait_for_timeout(150)
-        moved = row_order(page, "[data-rank-row]")
-        assert moved == [new_id, before[0], before[1], before[2]], (
-            f"a click while placing did not move the show at once - 150 ms after the click it read {moved}")
-        after = moved
+        after = row_order(page, "[data-rank-row]")
+        assert after == [new, b[0], b[1], b[2]], (
+            f"a click while placing did not move the show at once - 150 ms after the click it read {after}")
 
-        step(63, "step 5/5: the server holds that order")
+        step(63, "step 4/5: the server holds that order")
         page.wait_for_timeout(2000)
-        rows = requests.get(f"{backend}/api/list", headers=auth, timeout=15,
-                            params={"season": SEEDED_SEASON, "year": SEEDED_YEAR}).json()
-        ranks = {r["mediaId"]: r.get("watchedRank") for r in rows if r.get("watched")}
-        server = sorted(ranks, key=lambda m: ranks[m])
-        assert server == after, f"the server's order {server} is not the order on screen {after}"
+
+        def server_order():
+            rows = requests.get(f"{backend}/api/list", headers=auth, timeout=15,
+                                params={"season": SEEDED_SEASON, "year": SEEDED_YEAR}).json()
+            ranks = {r["mediaId"]: r.get("watchedRank") for r in rows if r.get("watched")}
+            return sorted(ranks, key=lambda m: ranks[m])
+        assert server_order() == after, f"the server's order {server_order()} is not the order on screen {after}"
+
+        step(63, "step 5/5: with another unwatched show open, a double-click ranks it once and opens nothing")
+        page.click("[data-popup-close]")
+        open_show(page)
+        # The pane's title carries the rank, "(#n)", which ranking changes.
+        bare = lambda: re.sub(r"\s*\(#\d+\)$", "", pane_title(page))
+        title2 = bare()
+        human_dblclick(page, f'[data-rank-row="{b[2]}"]')
+        page.wait_for_timeout(1500)
+        assert bare() == title2, (
+            f"a double-click on the Watched list while ranking opened another show ({bare()!r}, "
+            f"ranking {title2!r})")
+        now = row_order(page, "[data-rank-row]")
+        assert len(now) == 5, f"a double-click while ranking did not rank the open show exactly once: {now}"
+        new2 = next(i for i in now if i not in after)
+        assert now == [new, b[0], b[1], new2, b[2]], (
+            f"a double-click while ranking was not one pick: {now}")
+        page.wait_for_timeout(1500)
+        assert server_order() == now, f"the server's order {server_order()} is not the order on screen {now}"
     finally:
         page.unroute("**/jellyfin/stream/**")
-    step(63, f"PASS - clicked into place {after}, a double-click ranked nothing")
+    step(63, f"PASS - clicked into place {after}, a double-click while ranking was one pick")
 
 
 SELECTABLE_FLOWS = {

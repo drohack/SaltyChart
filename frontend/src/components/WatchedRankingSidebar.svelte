@@ -4,7 +4,6 @@
   import { moveIndex, nudgeTarget } from '../lib/rankPlacement';
   import { displayTitle } from '../lib/titles';
   import PlacingArrows from './PlacingArrows.svelte';
-  import { createClickPair, DOUBLE_CLICK_MS } from '../lib/singleClick';
 
   /**
    * An extremely light-weight sidebar that lets the user rank their watched
@@ -17,10 +16,14 @@
   export let placingId: number | null = null;
   /** An unwatched show is open in the pane: a click on a row ranks it above that row (`rankat`), as Home's My List adds the open show. */
   export let clickToRank = false;
-  /** That open show, drawn where a click will rank it. */
-  export let openShow: any = null;
   const dispatch = createEventDispatcher();
-  /** A click on a row puts a show somewhere: the one being placed, or the open one. */
+  /**
+   * Ranking mode: a click on a row puts a show somewhere - the one being
+   * placed, or the open one - at once, and a double-click opens nothing, since
+   * there is already a show being ranked (the owner's call, as in My List).
+   * Otherwise a double-click opens the row's show. A row is a `view` only on
+   * its double-click; its single click outside ranking mode does nothing.
+   */
   $: picking = placingId != null || clickToRank;
 
   // Placement without a long drag - arrows, or click the row it should
@@ -34,55 +37,23 @@
   let anchorTop: number | null = null;
   let lastNudgeAt = 0;
   const NUDGE_GUARD_MS = 500;
-  // A click acts at once - a pick moves the placed show, a click-to-rank draws
-  // the open show where it goes - and the second click of a double-click takes
-  // it back and opens the first click's show instead (lib/singleClick.ts).
-  const clicks = createClickPair<any>();
-  /** Where the open show is drawn before it is ranked: shown at once, ranked once a double-click is ruled out. */
-  let preview: number | null = null;
-  let rankTimer: ReturnType<typeof setTimeout> | null = null;
-  function cancelPreview() {
-    if (rankTimer) clearTimeout(rankTimer);
-    rankTimer = null;
-    preview = null;
-  }
-  // A double-click opening a watched show, a closed pane, Rank it: whatever
-  // ends click-to-rank drops a ranking not yet made.
-  $: if (!clickToRank) cancelPreview();
   function rankAt(at: number) {
-    cancelPreview();
-    preview = at;
-    rankTimer = setTimeout(() => {
-      rankTimer = null;
-      preview = null;
-      dispatch('rankat', at);
-    }, DOUBLE_CLICK_MS);
+    if (Date.now() - lastNudgeAt < NUDGE_GUARD_MS) return;
+    lastNudgeAt = Date.now(); // a double-click is one pick, not two
+    dispatch('rankat', at);
   }
 
-  /** A click on a row, or on the drawn open show (`item` null). */
-  function rowClicked(e: MouseEvent, item: any | null) {
-    if (e.detail > 1) {
-      const first = clicks.second();
-      if (first) dispatch('view', first);
+  function rowClicked(e: MouseEvent, item: any) {
+    if (!picking) {
+      if (e.detail === 2) dispatch('view', item);
       return;
     }
-    if (item == null) return;
     // A repeated arrow press that landed on the show which slid into its place.
     if (Date.now() - lastNudgeAt < NUDGE_GUARD_MS) return;
     const at = list.findIndex((it) => it.id === item.id);
-    if (clickToRank && at !== -1) {
-      rankAt(at);
-      clicks.first(item);
-    } else if (placingId != null && item.id !== placingId && at !== -1) {
-      const before = list;
-      placeAt(at);
-      clicks.first(item, () => {
-        list = before;
-        dispatch('update', list.map((it) => it.id));
-      });
-    } else {
-      clicks.first(item);
-    }
+    if (at === -1) return;
+    if (clickToRank) rankAt(at);
+    else if (item.id !== placingId) placeAt(at);
   }
   export function nudge(d: number) {
     const i = list.findIndex((it) => it.id === placingId);
@@ -331,17 +302,6 @@
       }}
     >
       {#each list as item, i (item.id)}
-        {#if preview === i && openShow}
-          <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
-          <li data-rank-preview class="pl-3 pr-1 py-0.5 rounded text-sm shadow flex items-center gap-2 w-full ring-2 ring-inset ring-primary bg-primary/20"
-            on:click={(e) => rowClicked(e, null)}>
-            <span class="w-5 shrink-0"></span>
-            <span class="w-5 text-right text-xs opacity-60 tabular-nums shrink-0">{i + 1}</span>
-            <img src={openShow.coverImage?.small ?? openShow.coverImage?.medium ?? openShow.coverImage?.large}
-              alt="" class="w-10 h-14 object-cover rounded shrink-0" />
-            <span class="flex-1 min-w-0 line-clamp-2 break-words">{displayTitle(openShow, $options.titleLanguage)}</span>
-          </li>
-        {/if}
         <!-- Placeholder before -->
         {#if placeholder === i}
           <li class="shrink-0 h-1 my-0.5 mx-1 bg-primary rounded-full shadow-[0_0_6px_0] shadow-primary"></li>
@@ -401,7 +361,7 @@
             <path d="M10 4a2 2 0 11-4 0 2 2 0 014 0zm0 8a2 2 0 11-4 0 2 2 0 014 0zm-2 8a2 2 0 100-4 2 2 0 000 4zm8-16a2 2 0 114 0 2 2 0 01-4 0zm0 8a2 2 0 114 0 2 2 0 01-4 0zm2 8a2 2 0 100-4 2 2 0 000 4z" />
           </svg>
 
-          <span class="w-5 text-right text-xs opacity-60 tabular-nums shrink-0">{i + 1 + (preview != null && openShow && i >= preview ? 1 : 0)}</span>
+          <span class="w-5 text-right text-xs opacity-60 tabular-nums shrink-0">{i + 1}</span>
           <!-- Cover image -->
           <img
             src={item.coverImage?.small ?? item.coverImage?.medium ?? item.coverImage?.large}
@@ -430,17 +390,6 @@
         </li>
       {/each}
 
-      {#if preview === list.length && openShow}
-        <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
-        <li data-rank-preview class="pl-3 pr-1 py-0.5 rounded text-sm shadow flex items-center gap-2 w-full ring-2 ring-inset ring-primary bg-primary/20"
-          on:click={(e) => rowClicked(e, null)}>
-          <span class="w-5 shrink-0"></span>
-          <span class="w-5 text-right text-xs opacity-60 tabular-nums shrink-0">{list.length + 1}</span>
-          <img src={openShow.coverImage?.small ?? openShow.coverImage?.medium ?? openShow.coverImage?.large}
-            alt="" class="w-10 h-14 object-cover rounded shrink-0" />
-          <span class="flex-1 min-w-0 line-clamp-2 break-words">{displayTitle(openShow, $options.titleLanguage)}</span>
-        </li>
-      {/if}
       <!-- Placeholder at end -->
       {#if picking}
         <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->

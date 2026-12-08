@@ -3,7 +3,6 @@
   import { options } from '../stores/options';
   import { moveIndex, nudgeTarget } from '../lib/rankPlacement';
   import { displayTitle } from '../lib/titles';
-  import { createClickPair } from '../lib/singleClick';
 
   /**
    * The expanded ranking - the whole list at once: Randomize's Watched list
@@ -120,24 +119,26 @@
     cancelDrag();
   }
   function cancelDrag() { press = null; dragIdx = -1; over = null; }
-  // A click places the show being placed at once, and the second click of a
-  // double-click takes that back and opens the first click's show instead
-  // (lib/singleClick.ts). `i === n` is the "put it last" spot.
-  const clicks = createClickPair<any>();
+  // While a show is being placed a click places it at once and a double-click
+  // opens no other show - that one is being ranked (the owner's call, as in the
+  // rail and My List); a double-click on it goes back to it. Otherwise a
+  // double-click opens the show. `i === n` is the "put it last" spot.
+  // The placed show's own double-click is judged by where its FIRST click
+  // landed: a click on another row moves the placed show under the pointer,
+  // and the second click would land on it.
+  let firstOnPlaced = false;
   function clickItem(e: MouseEvent, i: number) {
-    if (e.detail > 1) {
-      const first = clicks.second();
-      if (first) dispatch('view', first);
+    if (suppressClick) return;
+    if (placingIdx === -1) {
+      if (e.detail === 2 && i < n) dispatch('view', list[i]);
       return;
     }
-    if (suppressClick) return;
-    const item = i < n ? list[i] : null;
-    const before = list;
+    if (e.detail > 1) {
+      if (e.detail === 2 && firstOnPlaced && i === placingIdx) dispatch('view', list[i]);
+      return;
+    }
+    firstOnPlaced = i === placingIdx;
     pick(i);
-    if (!item) return;
-    // A click refused as a repeated press moved nothing and opens nothing.
-    if (list !== before) clicks.first(item, () => emit(before));
-    else if (Date.now() - lastMoveAt >= GUARD_MS || i === placingIdx || placingIdx === -1) clicks.first(item);
   }
 
   // Sizing: the body's box decides the layout, so every show fits without

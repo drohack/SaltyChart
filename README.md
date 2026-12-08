@@ -145,7 +145,8 @@ chronological order; all features listed are live.
   arrows on its My List row to move it.
 - Double-click a show in My List to rename it: the same view opens with its
   name selected, so you can type straight over it. **Remove from My List** is
-  there too.
+  there too. While a show is being placed, a double-click on another show
+  just places it there - close the show first to open a different one.
 - Add puts the show at the top or bottom of My List - your choice, saved to
   your account ("Add new shows to", beside the season countdown) - and keeps
   it highlighted while you move it with the arrows (or the arrow keys) or click
@@ -360,7 +361,9 @@ chronological order; all features listed are live.
   Double-click a show in the Watched list (or the expanded ranking) to open it
   the same way, already being placed, with Mark as Unwatched beside it. With
   an unwatched show open, click a show in the Watched list to rank the open
-  one right above it, without pressing Rank it.
+  one right above it, without pressing Rank it. While a show is being ranked,
+  a double-click on another just places it there; close the show to open a
+  different one.
   **Expand ranking** shows the whole Watched list at once
   over the wheel, as posters or a list - drag any show to a new place, click
   the space after the last show to put one last.
